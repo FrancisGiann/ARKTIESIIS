@@ -24,9 +24,20 @@
       <div class="admin-section__heading"><div><h2 id="preview-context-title">Workbook preview</h2><p>Parsed from the corrected workbook. No grades are written until the registrar approves it.</p></div></div>
       <% if (preview.contextMismatch) { %><p class="form-alert" role="alert">Workbook context does not match the assigned class. The registrar will see this conflict and can request a correction.</p><% } %>
       <p><%= preview.counts.eligible %> matched student rows, <%= preview.counts.unresolved %> rows with issues, and <%= preview.counts.conflicts %> grade conflicts.</p>
+      <% const previewRowsForPage = typeof previewPageRows === 'undefined' ? preview.rows : previewPageRows; %>
+      <% if (typeof previewPagination !== 'undefined' && previewPagination) { %>
+        <p role="status">Showing <%= previewPagination.from %>–<%= previewPagination.to %> of <%= previewPagination.totalRecords %> workbook rows.</p>
+        <% if (previewPagination.totalPages > 1) { const previewPageHref = (page) => `/teacher/grades/${assignment.assignment_id}?previewId=${encodeURIComponent(preview.id)}&page=${page}`; %>
+          <nav class="records-pagination" aria-label="Workbook preview pages">
+            <% if (previewPagination.page > 1) { %><a class="button button--secondary" rel="prev" href="<%= previewPageHref(previewPagination.page - 1) %>">Previous page</a><% } else { %><span class="button button--secondary" aria-disabled="true">Previous page</span><% } %>
+            <span>Page <%= previewPagination.page %> of <%= previewPagination.totalPages %></span>
+            <% if (previewPagination.page < previewPagination.totalPages) { %><a class="button button--secondary" rel="next" href="<%= previewPageHref(previewPagination.page + 1) %>">Next page</a><% } else { %><span class="button button--secondary" aria-disabled="true">Next page</span><% } %>
+          </nav>
+        <% } %>
+      <% } %>
       <div class="table-scroll grade-import-preview__table-scroll" tabindex="0" aria-label="Teacher workbook preview"><table class="admin-table grade-import-preview__table">
         <caption class="visually-hidden">Learner matches and grades parsed from the submitted workbook</caption><thead><tr><th scope="col">Workbook row</th><th scope="col">Student match</th><th scope="col">Workbook name</th><th scope="col">Term 1</th><th scope="col">Term 2</th><th scope="col">Term 3</th><th scope="col">Final</th><th scope="col">Validation</th></tr></thead><tbody>
-          <% for (const row of preview.rows) { %><tr><td data-label="Workbook row"><%= row.sourceRow %></td><td data-label="Student match"><%= row.studentId ? `${row.studentNo} · ${row.studentName}` : 'No matching student in this class' %></td><td data-label="Workbook name"><%= row.workbookName || '—' %></td>
+          <% for (const row of previewRowsForPage) { %><tr><td data-label="Workbook row"><%= row.sourceRow %></td><td data-label="Student match"><%= row.studentId ? `${row.studentNo} · ${row.studentName}` : 'No matching student in this class' %></td><td data-label="Workbook name"><%= row.workbookName || '—' %></td>
             <% for (const grade of row.grades) { %><td data-label="<%= grade.gradingPeriod %>"><%= grade.gradeValue ?? '—' %><% if (grade.existingGradeId) { %><small class="field-help">Existing: <%= grade.existingGradeValue ?? 'blank' %></small><% } %></td><% } %>
             <td data-label="Validation"><% if (row.issue) { %><span class="record-status record-status--archived">Needs review</span><p><%= row.issue %></p><% } else if (row.nameMismatch) { %><span class="record-status record-status--pending">Name differs from student record</span><% } else { %><span class="record-status record-status--valid">Matched</span><% } %></td>
           </tr><% } %>

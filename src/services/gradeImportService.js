@@ -65,6 +65,10 @@ function parseCachedGrade(value, label) {
   return grade;
 }
 
+function isBlankCell(value) {
+  return value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
+}
+
 function cell(sheet, row, column) {
   return sheet[row]?.[column] ?? null;
 }
@@ -101,12 +105,60 @@ function validateWorkbookContext(input, finalGrades) {
   return { schoolYear: SCHOOL_YEAR, gradeLevel, sectionName, subjectName };
 }
 
+function findSecondRosterMirror(input, finalGrades) {
+  let identifierMode = null;
+  const mirroredRows = [];
+  for (let offset = 0; offset < 50; offset += 1) {
+    const inputRow = 10 + offset;
+    const finalRow = 67 + offset;
+    const secondLrn = cell(input, inputRow, 17);
+    const secondName = textCell(cell(input, inputRow, 18));
+    const secondCachedLrn = cell(finalGrades, finalRow, 2);
+    const secondCachedName = textCell(cell(finalGrades, finalRow, 3));
+    const secondGrades = GRADE_PERIODS.map(({ column }) => cell(finalGrades, finalRow, column));
+    const secondOccupied = !isBlankCell(secondLrn) || Boolean(secondName)
+      || !isBlankCell(secondCachedLrn) || Boolean(secondCachedName)
+      || secondGrades.some((value) => !isBlankCell(value));
+    if (!secondOccupied) continue;
+
+    // Some ECRs repeat the populated roster in the second INPUT DATA block while its FINAL GRADES block is empty.
+    // Treat it as a mirror only when the entire occupied block corroborates complete first-block learners.
+    const mode = isBlankCell(secondLrn) ? 'blank_identifier' : 'student_number_candidate';
+    if (!secondName || parseLrn(secondLrn) || !isBlankCell(secondCachedLrn)
+      || secondCachedName || secondGrades.some((value) => !isBlankCell(value))) return null;
+    if (identifierMode && identifierMode !== mode) return null;
+    identifierMode = mode;
+
+    const firstLrn = parseLrn(cell(input, inputRow, 13));
+    const firstName = textCell(cell(input, inputRow, 14));
+    const firstCachedLrn = parseLrn(cell(finalGrades, 16 + offset, 2));
+    const firstCachedName = textCell(cell(finalGrades, 16 + offset, 3));
+    if (!firstLrn || !firstName || firstCachedLrn !== firstLrn || !firstCachedName
+      || normalizePersonName(firstName) !== normalizePersonName(secondName)
+      || normalizePersonName(firstCachedName) !== normalizePersonName(firstName)) return null;
+
+    const firstGrades = GRADE_PERIODS.map(({ label, column }) => {
+      try { return parseCachedGrade(cell(finalGrades, 16 + offset, column), label); }
+      catch { return null; }
+    });
+    if (firstGrades.some((grade) => grade === null)) return null;
+    mirroredRows.push({
+      offset,
+      rawIdentifier: mode === 'student_number_candidate' ? String(secondLrn) : null
+    });
+  }
+  return mirroredRows.length >= 2 ? { mode: identifierMode, rows: mirroredRows } : null;
+}
+
 function parseWorkbookRows(input, finalGrades) {
   const rows = [];
-  for (const group of [
+  const secondRosterMirror = findSecondRosterMirror(input, finalGrades);
+  const groups = [
     { inputLrnColumn: 13, inputNameColumn: 14, finalStart: 16 },
     { inputLrnColumn: 17, inputNameColumn: 18, finalStart: 67 }
-  ]) {
+  ];
+  if (secondRosterMirror?.mode === 'blank_identifier') groups.pop();
+  for (const [groupIndex, group] of groups.entries()) {
     for (let offset = 0; offset < 50; offset += 1) {
       const finalRow = group.finalStart + offset;
       const inputRow = 10 + offset;
@@ -133,13 +185,21 @@ function parseWorkbookRows(input, finalGrades) {
         issue.push('Cached learner name does not match INPUT DATA. Recalculate and save the workbook.');
       }
       if (grades.some(({ gradeValue }) => gradeValue === null)) issue.push('This learner is missing one or more cached Term 1–3 or Final Grade values. Recalculate and save the workbook.');
-      rows.push({
+      const parsedRow = {
         sourceRow: finalRow + 1,
         lrn,
         workbookName: inputName || cachedName || '',
         grades,
         issue: issue.join(' ')
-      });
+      };
+      if (groupIndex === 1 && secondRosterMirror?.mode === 'student_number_candidate') {
+        const mirrorRow = secondRosterMirror.rows.find(({ offset: mirrorOffset }) => mirrorOffset === offset);
+        if (mirrorRow) parsedRow.mirrorCandidate = {
+          pairedSourceRow: 17 + offset,
+          rawIdentifier: mirrorRow.rawIdentifier
+        };
+      }
+      rows.push(parsedRow);
     }
   }
   if (!rows.length) throw new GradeImportError('No learner rows were found in the workbook.');
@@ -384,6 +444,27 @@ function createGradeImportService({
         row.existingGrades[record.grading_period] = { id: record.grade_id, value: record.grade_value };
       }
       row.issue = sourceIssue || contextIssue || null;
+    }
+
+    const mirrorRows = rows.filter((row) => row.mirrorCandidate);
+    if (mirrorRows.length) {
+      const rowsBySource = new Map(rows.map((row) => [row.sourceRow, row]));
+      const confirmedMirror = mirrorRows.every((row) => {
+        const paired = rowsBySource.get(row.mirrorCandidate.pairedSourceRow);
+        return Boolean(paired?.studentId && paired.enrollmentId && paired.studentSubjectId
+          && paired.issue === null && !paired.nameMismatch
+          && paired.grades.length === GRADE_PERIODS.length
+          && paired.grades.every((grade) => grade.gradeValue !== null && grade.gradeValue !== undefined)
+          && typeof paired.studentNo === 'string'
+          && row.mirrorCandidate.rawIdentifier === paired.studentNo);
+      });
+      if (confirmedMirror) {
+        for (let index = rows.length - 1; index >= 0; index -= 1) {
+          if (rows[index].mirrorCandidate) rows.splice(index, 1);
+        }
+      } else {
+        for (const row of mirrorRows) delete row.mirrorCandidate;
+      }
     }
 
     const previewId = crypto.randomUUID();

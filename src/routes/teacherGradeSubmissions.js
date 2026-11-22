@@ -8,6 +8,7 @@ const { TeacherGradeSubmissionError } = require('../services/teacherGradeSubmiss
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const UUID_PATTERN = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+const PREVIEW_PAGE_SIZE = 25;
 
 function isUploadError(error) {
   return error instanceof GradeImportError || error instanceof TeacherGradeSubmissionError;
@@ -26,16 +27,34 @@ function createTeacherGradeSubmissionRouter({ gradeImportService, teacherGradeSu
     next();
   });
 
-  async function renderAssignment(req, res, assignmentId, { status = 200, preview = null, error = null } = {}) {
+  async function renderAssignment(req, res, assignmentId, { status = 200, preview = null, previewPage = 1, error = null } = {}) {
     try {
       const assignment = await service.getTeacherAssignment(req.authUser.id, assignmentId);
+      if (preview && (String(preview.academicTermId) !== String(assignment.academic_term_id)
+        || preview.schoolYear !== assignment.school_year || preview.gradeLevel !== assignment.grade_level
+        || preview.sectionName !== assignment.section_name || preview.subjectName !== assignment.subject_name)) {
+        throw new TeacherGradeSubmissionError('Grade preview not found.', 404);
+      }
       const contexts = await gradeImportService.listImportContexts(req.authUser.id);
       const context = contexts.find((item) => item.school_year === assignment.school_year
         && item.grade_level === assignment.grade_level && item.section_name === assignment.section_name
         && item.subject_id === assignment.subject_id && item.academic_term_id === assignment.academic_term_id);
+      const previewRows = preview?.rows || [];
+      const totalPages = Math.max(1, Math.ceil(previewRows.length / PREVIEW_PAGE_SIZE));
+      const requestedPage = Number(previewPage);
+      const page = Number.isSafeInteger(requestedPage) && requestedPage >= 1
+        ? Math.min(requestedPage, totalPages) : 1;
+      const start = (page - 1) * PREVIEW_PAGE_SIZE;
       return res.status(status).render('records/teacher-grade-upload', {
         title: 'Submit Class Grades', currentUser: req.authUser, csrfToken: ensureCsrfToken(req),
-        assignment, contextKey: context?.key || '', preview, error
+        assignment, contextKey: context?.key || '', preview,
+        previewPageRows: preview ? previewRows.slice(start, start + PREVIEW_PAGE_SIZE) : [],
+        previewPagination: preview ? {
+          page, totalPages, totalRecords: previewRows.length,
+          from: previewRows.length ? start + 1 : 0,
+          to: Math.min(start + PREVIEW_PAGE_SIZE, previewRows.length)
+        } : null,
+        error
       });
     } catch (loadError) {
       if (isUploadError(loadError)) return res.status(loadError.status).render('error', { title: loadError.status === 404 ? 'Not Found' : 'Invalid Request', message: loadError.message });
@@ -55,7 +74,24 @@ function createTeacherGradeSubmissionRouter({ gradeImportService, teacherGradeSu
   });
 
   router.get('/:assignmentId', async (req, res) => {
-    return renderAssignment(req, res, req.params.assignmentId);
+    const previewId = req.query.previewId;
+    if (previewId === undefined) return renderAssignment(req, res, req.params.assignmentId);
+    if (typeof previewId !== 'string' || !UUID_PATTERN.test(previewId)) {
+      return renderAssignment(req, res, req.params.assignmentId, {
+        status: 400, error: 'The workbook preview expired. Upload it again.'
+      });
+    }
+    try {
+      const preview = await gradeImportService.getPreview({
+        actorId: req.authUser.id, sessionId: req.sessionID, previewId
+      });
+      return renderAssignment(req, res, req.params.assignmentId, { preview, previewPage: req.query.page });
+    } catch (error) {
+      if (isUploadError(error)) {
+        return renderAssignment(req, res, req.params.assignmentId, { status: error.status, error: error.message });
+      }
+      return res.status(503).render('error', { title: 'Service Unavailable', message: 'The workbook preview could not be loaded.' });
+    }
   });
 
   router.post('/:assignmentId/preview', (req, res, next) => {

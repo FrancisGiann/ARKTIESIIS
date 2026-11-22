@@ -237,6 +237,130 @@ test('corrected SSHS fixture parses cached formula results and validates workboo
   assert.equal(GRADE_PERIODS.length, 4);
 });
 
+function syntheticRosterWorkbook({ first = [], second = [] } = {}) {
+  const input = Array.from({ length: 60 }, () => []);
+  const finalGrades = Array.from({ length: 120 }, () => []);
+  for (const record of first) {
+    const inputRow = 10 + record.offset;
+    const finalRow = 16 + record.offset;
+    input[inputRow][13] = record.lrn;
+    input[inputRow][14] = record.name;
+    finalGrades[finalRow][2] = record.cachedLrn ?? record.lrn;
+    finalGrades[finalRow][3] = record.cachedName ?? record.name;
+    for (let index = 0; index < 4; index += 1) finalGrades[finalRow][4 + index] = record.grades?.[index] ?? [89, 90, 91, 90][index];
+  }
+  for (const record of second) {
+    const inputRow = 10 + record.offset;
+    const finalRow = 67 + record.offset;
+    if (record.lrn !== undefined) input[inputRow][17] = record.lrn;
+    if (record.name !== undefined) input[inputRow][18] = record.name;
+    if (record.cachedLrn !== undefined) finalGrades[finalRow][2] = record.cachedLrn;
+    if (record.cachedName !== undefined) finalGrades[finalRow][3] = record.cachedName;
+    for (let index = 0; index < (record.grades || []).length; index += 1) {
+      finalGrades[finalRow][4 + index] = record.grades[index];
+    }
+  }
+  return { input, finalGrades };
+}
+
+function syntheticWorkbookData({ firstRecords, secondRecords }) {
+  const sheets = fs.readFileSync(FIXTURE);
+  const workbook = readExcelFile(sheets);
+  return workbook.then((loaded) => {
+    const copy = loaded.map(({ sheet, data }) => ({ sheet, data: data.map((row) => [...row]) }));
+    const input = copy.find(({ sheet }) => sheet === 'INPUT DATA').data;
+    const finalGrades = copy.find(({ sheet }) => sheet === 'FINAL GRADES').data;
+    while (input.length < 60) input.push([]);
+    while (finalGrades.length < 120) finalGrades.push([]);
+    for (const record of firstRecords) {
+      const inputRow = 10 + record.offset;
+      const finalRow = 16 + record.offset;
+      input[inputRow] ||= [];
+      finalGrades[finalRow] ||= [];
+      input[inputRow][13] = record.lrn;
+      input[inputRow][14] = record.name;
+      finalGrades[finalRow][2] = record.lrn;
+      finalGrades[finalRow][3] = record.name;
+      for (let index = 0; index < 4; index += 1) finalGrades[finalRow][4 + index] = [89, 90, 91, 90][index];
+    }
+    for (const record of secondRecords) {
+      const inputRow = 10 + record.offset;
+      input[inputRow] ||= [];
+      input[inputRow][17] = record.identifier;
+      input[inputRow][18] = record.name;
+    }
+    return copy;
+  });
+}
+
+test('parser skips a whole second roster block only when multiple rows mirror complete first-block learners', () => {
+  const workbook = syntheticRosterWorkbook({
+    first: [
+      { offset: 0, lrn: '111111111111', name: 'Fictional Learner One' },
+      { offset: 3, lrn: '222222222222', name: 'Fictional Learner Two' }
+    ],
+    second: [
+      { offset: 0, name: 'Fictional Learner One' },
+      { offset: 3, name: 'Fictional Learner Two' }
+    ]
+  });
+
+  const rows = parseWorkbookRows(workbook.input, workbook.finalGrades);
+  assert.deepEqual(rows.map(({ sourceRow }) => sourceRow), [17, 20]);
+});
+
+test('parser preserves a single, unpaired, or real-data second-block learner for review', () => {
+  const single = syntheticRosterWorkbook({
+    first: [{ offset: 0, lrn: '111111111111', name: 'Fictional Learner One' }],
+    second: [{ offset: 0, name: 'Fictional Learner One' }]
+  });
+  const singleRows = parseWorkbookRows(single.input, single.finalGrades);
+  assert.deepEqual(singleRows.map(({ sourceRow }) => sourceRow), [17, 68]);
+  assert.match(singleRows[1].issue, /Missing or invalid 12-digit LRN/);
+
+  const mixed = syntheticRosterWorkbook({
+    first: [
+      { offset: 0, lrn: '111111111111', name: 'Fictional Learner One' },
+      { offset: 1, lrn: '222222222222', name: 'Fictional Learner Two' }
+    ],
+    second: [
+      { offset: 0, name: 'Fictional Learner One' },
+      { offset: 1, name: 'Fictional Learner Two' },
+      { offset: 4, name: 'Unpaired Learner' }
+    ]
+  });
+  const mixedRows = parseWorkbookRows(mixed.input, mixed.finalGrades);
+  assert.deepEqual(mixedRows.map(({ sourceRow }) => sourceRow), [17, 18, 68, 69, 72]);
+  assert.match(mixedRows.at(-1).issue, /Missing or invalid 12-digit LRN/);
+
+  const realSecondLearner = syntheticRosterWorkbook({
+    first: [{ offset: 0, lrn: '111111111111', name: 'Fictional Learner One' }],
+    second: [{ offset: 0, lrn: '333333333333', name: 'Another Learner' }]
+  });
+  assert.deepEqual(parseWorkbookRows(realSecondLearner.input, realSecondLearner.finalGrades).map(({ sourceRow }) => sourceRow), [17, 68]);
+});
+
+test('parser keeps nonblank invalid second identifiers as private mirror candidates for roster verification', () => {
+  const workbook = syntheticRosterWorkbook({
+    first: [
+      { offset: 0, lrn: '111111111111', name: 'Fictional Learner One' },
+      { offset: 1, lrn: '222222222222', name: 'Fictional Learner Two' }
+    ],
+    second: [
+      { offset: 0, lrn: 'SHS-2026-0001', name: 'Fictional Learner One' },
+      { offset: 1, lrn: 'SHS-2026-0002', name: 'Fictional Learner Two' }
+    ]
+  });
+  const rows = parseWorkbookRows(workbook.input, workbook.finalGrades);
+
+  assert.deepEqual(rows.map(({ sourceRow }) => sourceRow), [17, 18, 68, 69]);
+  assert.deepEqual(rows.slice(2).map(({ mirrorCandidate }) => mirrorCandidate), [
+    { pairedSourceRow: 17, rawIdentifier: 'SHS-2026-0001' },
+    { pairedSourceRow: 18, rawIdentifier: 'SHS-2026-0002' }
+  ]);
+  assert.ok(rows.slice(2).every(({ issue }) => /Missing or invalid 12-digit LRN/.test(issue)));
+});
+
 test('missing formula cache excludes an incomplete learner row without recalculating it', async () => {
   const workbook = await workbookSheets(MISSING_CACHE_FIXTURE);
   const input = workbook.find(({ sheet }) => sheet === 'INPUT DATA').data;
@@ -270,7 +394,8 @@ test('grade-level context treats numeric, Grade, and G labels as equivalent only
   assert.notEqual(normalizeGradeLevel('11'), normalizeGradeLevel('Grade 12'));
 });
 
-function makePreviewHarness({ studentName = 'Jamie Garza', sectionName = 'STEM A', actorRole = 'registrar', teacherAssignmentActive = true } = {}) {
+function makePreviewHarness({ studentName = 'Jamie Garza', sectionName = 'STEM A', actorRole = 'registrar',
+  teacherAssignmentActive = true, matchedStudents = null, workbookData = null } = {}) {
   const state = { queries: [], header: null, rows: [], grades: [], commits: 0, rollbacks: 0, nextRowId: 1 };
   const context = {
     academic_term_id: actorRole === 'teacher' ? 3 : null,
@@ -288,7 +413,7 @@ function makePreviewHarness({ studentName = 'Jamie Garza', sectionName = 'STEM A
       state.queries.push({ statement, values });
       if (statement.includes('SELECT id, role FROM users WHERE id = @actorId')) return { recordset: [{ id: 7, role: actorRole }] };
       if (statement.includes('SELECT DISTINCT term.school_year')) return { recordset: [context] };
-      if (statement.includes('WHERE st.lrn IN')) return { recordset: [student] };
+      if (statement.includes('WHERE st.lrn IN')) return { recordset: matchedStudents || [student] };
       if (statement.includes('FROM grade_import_previews AS p')) {
         const header = state.header;
         if (!header) return { recordset: [] };
@@ -359,7 +484,8 @@ function makePreviewHarness({ studentName = 'Jamie Garza', sectionName = 'STEM A
   });
   const service = createGradeImportService({
     getPool: async () => pool, sql: fakeSql(), transactionFactory, secret: SECRET,
-    now: () => Date.UTC(2026, 8, 1)
+    now: () => Date.UTC(2026, 8, 1),
+    workbookReader: workbookData ? async () => workbookData : readExcelFile
   });
   return { service, state, context };
 }
@@ -382,6 +508,52 @@ test('preview matches by LRN, displays database identity, and flags a name misma
   assert.equal(JSON.stringify(state.rows).includes(LRN), false);
   assert.equal(state.commits, 1);
   assert.equal(state.header.originalFilename, 'corrected-mini.xlsx');
+});
+
+test('preview suppresses a nonblank-ID mirror only when every first-block roster match corroborates it', async () => {
+  const firstRecords = [
+    { offset: 0, lrn: '111111111111', name: 'Fictional One' },
+    { offset: 1, lrn: '222222222222', name: 'Fictional Two' }
+  ];
+  const studentNumbers = ['SHS-2026-0001', 'SHS-2026-0002'];
+  const matchedStudents = firstRecords.map((record, index) => ({
+    student_id: 44 + index, lrn: record.lrn, student_no: studentNumbers[index],
+    first_name: 'Fictional', middle_name: null, last_name: index ? 'Two' : 'One', suffix: null,
+    student_status: 'active', enrollment_id: 66 + index, enrollment_status: 'enrolled',
+    school_year: '2026-2027', section_name: 'STEM A', grade_level: 'Grade 11',
+    student_subject_id: 88 + index, grade_id: null, grading_period: null, grade_value: null
+  }));
+  const matchingWorkbook = await syntheticWorkbookData({
+    firstRecords,
+    secondRecords: firstRecords.map((record, index) => ({ ...record, identifier: studentNumbers[index] }))
+  });
+  const matching = makePreviewHarness({ actorRole: 'teacher', matchedStudents, workbookData: matchingWorkbook });
+  const [matchingContext] = await matching.service.listImportContexts(7);
+  const matchingPreview = await matching.service.createPreview({
+    actorId: 7, sessionId: 'session-a', contextKey: matchingContext.key,
+    buffer: fs.readFileSync(FIXTURE), originalFilename: 'mirrored-roster.xlsx'
+  });
+  assert.deepEqual(matching.state.rows.map(({ sourceRow }) => sourceRow), [17, 18]);
+  assert.deepEqual(matchingPreview.rows.map(({ sourceRow }) => sourceRow), [17, 18]);
+  assert.ok(matching.state.rows.every((row) => !Object.hasOwn(row, 'mirrorCandidate')));
+
+  const mismatchedWorkbook = await syntheticWorkbookData({
+    firstRecords,
+    secondRecords: [
+      { ...firstRecords[0], identifier: studentNumbers[0] },
+      { ...firstRecords[1], identifier: 'SHS-2026-9999' }
+    ]
+  });
+  const mismatched = makePreviewHarness({ actorRole: 'teacher', matchedStudents, workbookData: mismatchedWorkbook });
+  const [mismatchedContext] = await mismatched.service.listImportContexts(7);
+  const mismatchedPreview = await mismatched.service.createPreview({
+    actorId: 7, sessionId: 'session-a', contextKey: mismatchedContext.key,
+    buffer: fs.readFileSync(FIXTURE), originalFilename: 'unconfirmed-roster.xlsx'
+  });
+  assert.deepEqual(mismatched.state.rows.map(({ sourceRow }) => sourceRow), [17, 18, 68, 69]);
+  assert.deepEqual(mismatchedPreview.rows.map(({ sourceRow }) => sourceRow), [17, 18, 68, 69]);
+  assert.ok(mismatchedPreview.rows.slice(2).every(({ issue }) => /Missing or invalid 12-digit LRN/.test(issue)));
+  assert.ok(mismatched.state.rows.every((row) => !Object.hasOwn(row, 'mirrorCandidate')));
 });
 
 test('teacher preview persistence rechecks the active assignment inside its serializable transaction', async () => {

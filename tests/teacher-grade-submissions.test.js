@@ -1,11 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const bcrypt = require('bcrypt');
+const express = require('express');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { createApp } = require('../src/app');
+const { createTeacherGradeSubmissionRouter } = require('../src/routes/teacherGradeSubmissions');
 const {
   TeacherGradeSubmissionError,
   createTeacherGradeSubmissionService
@@ -41,12 +43,22 @@ const HTTP_PREVIEW = {
   sectionName: 'STEM A', subjectName: 'Oral Communication', originalFilename: 'grades.xlsx',
   workbookGradeLevel: 'Grade 11', workbookSectionName: 'STEM A', workbookSubjectName: 'Oral Communication',
   contextMismatch: false,
-  rows: [{ sourceRow: 17, studentId: 44, studentNo: 'S-44', studentName: 'Jamie Garcia', workbookName: 'Jamie Garcia',
-    issue: null, nameMismatch: false, grades: [
-      { gradingPeriod: 'Term 1', gradeValue: 89 }, { gradingPeriod: 'Term 2', gradeValue: 90 },
-      { gradingPeriod: 'Term 3', gradeValue: 91 }, { gradingPeriod: 'Final Grade', gradeValue: 90 }
-    ] }],
-  counts: { rows: 1, eligible: 1, unresolved: 0, conflicts: 0 }
+  rows: [
+    { sourceRow: 17, studentId: 44, studentNo: 'S-44', studentName: 'Jamie Garcia', workbookName: 'Jamie Garcia',
+      issue: null, nameMismatch: false, grades: [
+        { gradingPeriod: 'Term 1', gradeValue: 89 }, { gradingPeriod: 'Term 2', gradeValue: 90 },
+        { gradingPeriod: 'Term 3', gradeValue: 91 }, { gradingPeriod: 'Final Grade', gradeValue: 90 }
+      ] },
+    ...Array.from({ length: 26 }, (_, index) => ({
+      sourceRow: 18 + index, studentId: null, studentNo: null, studentName: null,
+      workbookName: `Fictional learner ${index + 1}`, issue: 'Missing or invalid 12-digit LRN.', nameMismatch: false,
+      grades: [
+        { gradingPeriod: 'Term 1', gradeValue: null }, { gradingPeriod: 'Term 2', gradeValue: null },
+        { gradingPeriod: 'Term 3', gradeValue: null }, { gradingPeriod: 'Final Grade', gradeValue: null }
+      ]
+    }))
+  ],
+  counts: { rows: 27, eligible: 1, unresolved: 26, conflicts: 0 }
 };
 const HTTP_SUBMISSION = {
   id: SUBMISSION_ID, assignment_id: 12, revision_number: 1, status: 'pending',
@@ -64,6 +76,13 @@ function authPool(users) {
   return async () => ({
     request() {
       return requestFor(({ statement, values }) => {
+        if (statement.includes('UPDATE users SET auth_session_version')) {
+          const user = users.find((candidate) => candidate.id === values.userId);
+          if (!user || !(user.is_active === true || user.is_active === 1)
+            || user.invitation_required === true || user.invitation_required === 1) return { affectedRows: 0 };
+          user.auth_session_version = values.authSessionVersion;
+          return { affectedRows: 1 };
+        }
         if (statement.includes('WHERE email = @email')) return { recordset: users.filter((user) => user.email === values.email) };
         if (statement.includes('WHERE id = @userId')) return { recordset: users.filter((user) => user.id === values.userId) };
         throw new Error(`Unexpected auth SQL: ${statement}`);
@@ -76,13 +95,6 @@ function cookieFrom(response) { return response.headers.get('set-cookie').split(
 function csrfFrom(html) { return html.match(/name="_csrf" value="([^"]+)"/)?.[1]; }
 
 async function signIn(baseUrl, email) {
-        if (statement.includes('UPDATE users SET auth_session_version')) {
-          const user = users.find((candidate) => candidate.id === values.userId);
-          if (!user || !(user.is_active === true || user.is_active === 1)
-            || user.invitation_required === true || user.invitation_required === 1) return { affectedRows: 0 };
-          user.auth_session_version = values.authSessionVersion;
-          return { affectedRows: 1 };
-        }
   const page = await fetch(`${baseUrl}/login`);
   const cookie = cookieFrom(page);
   const token = csrfFrom(await page.text());
@@ -510,6 +522,73 @@ test('teacher submission carries the server stored LRN fingerprint without retur
   }
 });
 
+test('teacher workbook preview pagination keeps full counts and the full submission snapshot', async () => {
+  const assignment = {
+    assignment_id: 12, academic_term_id: 3, subject_id: 77,
+    school_year: '2026-2027', term: 'Term 1', section_name: 'STEM A', grade_level: 'Grade 11',
+    subject_code: 'ENG11', subject_name: 'Oral Communication', roster: []
+  };
+  const context = {
+    academic_term_id: 3, school_year: '2026-2027', grade_level: 'Grade 11', section_name: 'STEM A',
+    subject_id: 77, key: 'term-context-key'
+  };
+  let submittedRowCount = 0;
+  const gradeImportService = {
+    async getPreview({ actorId, sessionId, previewId }) {
+      assert.equal(actorId, 7);
+      assert.equal(sessionId, 'teacher-preview-session');
+      assert.equal(previewId, PREVIEW_ID);
+      return HTTP_PREVIEW;
+    },
+    async listImportContexts(actorId) { assert.equal(actorId, 7); return [context]; }
+  };
+  const teacherGradeSubmissionService = {
+    async getTeacherAssignment(actorId, assignmentId) {
+      assert.equal(actorId, 7);
+      if (assignmentId === '13') return { ...assignment, subject_name: 'Different assigned subject' };
+      assert.equal(assignmentId, '12');
+      return assignment;
+    },
+    async getStagedWorkbook() { return Buffer.from([0x50, 0x4b, 0x03, 0x04]); },
+    async submitPreview({ preview }) { submittedRowCount = preview.rows.length; return SUBMISSION_ID; },
+    async clearStagedWorkbook() {}
+  };
+  const app = express();
+  app.set('views', path.join(__dirname, '../views'));
+  app.set('view engine', 'ejs');
+  app.locals.formatStudentPlacement = require('../src/utils/formatStudentPlacement').formatStudentPlacement;
+  app.use(express.urlencoded({ extended: false }));
+  app.use((req, _res, next) => {
+    req.authUser = { id: 7, role: 'teacher', email: 'teacher@example.invalid' };
+    req.sessionID = 'teacher-preview-session';
+    req.session = { csrfToken: 'teacher-preview-csrf' };
+    next();
+  });
+  app.use('/teacher/grades', createTeacherGradeSubmissionRouter({ gradeImportService, teacherGradeSubmissionService }));
+
+  await withServer(app, async (baseUrl) => {
+    const mismatchedContext = await fetch(`${baseUrl}/teacher/grades/13?previewId=${PREVIEW_ID}&page=2`);
+    assert.equal(mismatchedContext.status, 404, 'a session preview cannot be opened through a different assignment context');
+
+    const response = await fetch(`${baseUrl}/teacher/grades/12?previewId=${PREVIEW_ID}&page=2`);
+    const html = await response.text();
+    assert.equal(response.status, 200, html);
+    assert.match(html, /1 matched student rows, 26 rows with issues, and 0 grade conflicts/);
+    assert.match(html, /Showing 26–27 of 27 workbook rows/);
+    assert.match(html, /<td data-label="Workbook row">42<\/td>/);
+    assert.match(html, /<td data-label="Workbook row">43<\/td>/);
+    assert.doesNotMatch(html, /<td data-label="Workbook row">17<\/td>/);
+    assert.match(html, /rel="prev" href="\/teacher\/grades\/12\?previewId=.*&amp;page=1"/);
+
+    const submitted = await fetch(`${baseUrl}/teacher/grades/12/submit`, {
+      method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ _csrf: 'teacher-preview-csrf', previewId: PREVIEW_ID })
+    });
+    assert.equal(submitted.status, 303);
+    assert.equal(submittedRowCount, 27, 'submission uses all preview rows rather than the displayed page slice');
+  });
+});
+
 test('teacher upload, preview, durable submission, and registrar approval routes enforce CSRF and role boundaries', async () => {
   const passwordHash = await bcrypt.hash('Correct-Horse-Battery-12', 4);
   const users = [
@@ -538,7 +617,7 @@ test('teacher upload, preview, durable submission, and registrar approval routes
   const gradeImportService = {
     async listImportContexts(actorId) { return actorId === 7 ? [context] : []; },
     async createPreview(input) { calls.push(['preview', input.originalFilename, input.buffer.length, input.contextKey]); return HTTP_PREVIEW; },
-    async getPreview() { return HTTP_PREVIEW; },
+    async getPreview(input) { calls.push(['read-preview', input.actorId, input.previewId]); return HTTP_PREVIEW; },
     async confirmPreview(input) { calls.push(['approve', input.actorId, input.submissionId, input.decisions]); return { inserted: 4 }; }
   };
   const teacherGradeSubmissionService = {
@@ -551,7 +630,7 @@ test('teacher upload, preview, durable submission, and registrar approval routes
     async stageWorkbook(actorId, assignmentId, previewId, _sessionId, buffer) { calls.push(['stage', actorId, assignmentId, previewId, buffer.length]); },
     async getStagedWorkbook(actorId, assignmentId, previewId, _sessionId) { calls.push(['staged', actorId, assignmentId, previewId]); return Buffer.from(workbookBytes); },
     async clearStagedWorkbook(previewId) { calls.push(['clear', previewId]); },
-    async submitPreview(input) { calls.push(['submit', input.actorId, input.assignmentId, input.preview.originalFilename]); return SUBMISSION_ID; },
+    async submitPreview(input) { calls.push(['submit', input.actorId, input.assignmentId, input.preview.originalFilename, input.preview.rows.length]); return SUBMISSION_ID; },
     async readSubmission(actorId, submissionId, access) {
       calls.push(['read', actorId, submissionId, access]);
       if (submissionId !== SUBMISSION_ID) throw new TeacherGradeSubmissionError('Grade submission not found.', 404);
@@ -634,13 +713,28 @@ test('teacher upload, preview, durable submission, and registrar approval routes
       const previewHtml = await previewResponse.text();
       assert.match(previewHtml, /No grades are written until the registrar approves it/);
       assert.match(previewHtml, /Jamie Garcia/);
+      assert.match(previewHtml, /1 matched student rows, 26 rows with issues, and 0 grade conflicts/);
+      assert.match(previewHtml, /Showing 1–25 of 27 workbook rows/);
+      assert.match(previewHtml, /Next page/);
+      assert.doesNotMatch(previewHtml, /<td data-label="Workbook row">42<\/td>/);
+
+      const pageTwo = await fetch(`${baseUrl}/teacher/grades/12?previewId=${PREVIEW_ID}&page=2`, { headers: { cookie: teacherCookie } });
+      const pageTwoHtml = await pageTwo.text();
+      assert.equal(pageTwo.status, 200, pageTwoHtml);
+      assert.match(pageTwoHtml, /Showing 26–27 of 27 workbook rows/);
+      assert.match(pageTwoHtml, /<td data-label="Workbook row">42<\/td>/);
+      assert.match(pageTwoHtml, /<td data-label="Workbook row">43<\/td>/);
+      assert.doesNotMatch(pageTwoHtml, /<td data-label="Workbook row">17<\/td>/);
+      assert.match(pageTwoHtml, new RegExp(`name="previewId" value="${PREVIEW_ID}"`));
       const submit = await fetch(`${baseUrl}/teacher/grades/12/submit`, {
         method: 'POST', redirect: 'manual', headers: { cookie: teacherCookie, 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ _csrf: csrfFrom(previewHtml), previewId: PREVIEW_ID })
+        body: new URLSearchParams({ _csrf: csrfFrom(pageTwoHtml), previewId: PREVIEW_ID })
       });
       assert.equal(submit.status, 303);
       assert.equal(submit.headers.get('location'), `/teacher/grades/submissions/${SUBMISSION_ID}`);
       assert.ok(calls.some(([action, actorId]) => action === 'submit' && actorId === 7));
+      assert.equal(calls.find(([action]) => action === 'submit')[4], 27, 'submitting from page two retains the entire stored preview');
+      assert.ok(calls.some(([action, actorId, previewId]) => action === 'read-preview' && actorId === 7 && previewId === PREVIEW_ID));
       assignment.latest_submission_status = 'pending';
       assignment.latest_submission_id = SUBMISSION_ID;
       const afterSubmission = await fetch(`${baseUrl}/teacher/classes/12`, { headers: { cookie: teacherCookie } });
