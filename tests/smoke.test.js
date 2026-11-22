@@ -58,16 +58,20 @@ function createAuthDatabase(userRows) {
               const user = userRows.find((row) => row.email === values.email);
               return { recordset: user ? [{ ...user }] : [] };
             }
-            if (statement.includes('WHERE id = @userId')) {
+            if (statement.includes('WHERE id = @userId') || statement.includes('WHERE u.id = @userId')) {
               const user = userRows.find((row) => row.id === values.userId);
               return { recordset: user ? [{
                 id: user.id,
                 email: user.email,
                 role: user.role,
                 is_active: user.is_active,
+                invitation_required: user.invitation_required || false,
+                must_change_password: user.must_change_password || false,
                 auth_session_version: user.auth_session_version || '',
                 password_hash: user.password_hash,
-                updated_at_fingerprint: user.updated_at_fingerprint || ''
+                updated_at_fingerprint: user.updated_at_fingerprint || '',
+                display_name: user.display_name || null,
+                pending_email: null
               }] : [] };
             }
             throw new Error(`Unexpected SQL in auth test: ${statement}`);
@@ -920,20 +924,39 @@ test('front-desk accounts use email 2FA, the front-desk home, and the shared pre
   });
 });
 
-test('production demo mode skips OTP only for allowlisted accounts and revokes access after configuration changes', async () => {
+test('production demo mode skips OTP for ordinary allowlisted accounts but requires it for temporary passwords', async () => {
   const passwordHash = await bcrypt.hash('Correct-Horse-Battery-12', 4);
   const demoUser = { id: 71, email: 'demo-student@example.edu', password_hash: passwordHash, role: 'student', is_active: true };
   const otherUser = { id: 72, email: 'staff@example.edu', password_hash: passwordHash, role: 'registrar', is_active: true };
-  const twoFactorService = createTestTwoFactorService(otherUser);
+  const forcedDemoUser = { id: 73, email: 'forced-demo-student@example.edu', password_hash: passwordHash, role: 'student', is_active: true,
+    must_change_password: true };
+  const twoFactorService = createTestTwoFactorService(forcedDemoUser);
+  const accountService = {
+    async getAccountDetails(userId) {
+      if (userId !== forcedDemoUser.id) return null;
+      return { id: userId, email: forcedDemoUser.email, role: forcedDemoUser.role,
+        must_change_password: forcedDemoUser.must_change_password, display_name: 'Synthetic Learner', pending_email: null };
+    },
+    async changePassword(userId, currentPassword, newPassword) {
+      if (userId !== forcedDemoUser.id || currentPassword !== 'Correct-Horse-Battery-12') return 'invalid_current_password';
+      forcedDemoUser.password_hash = await bcrypt.hash(newPassword, 4);
+      forcedDemoUser.must_change_password = false;
+      forcedDemoUser.updated_at_fingerprint = '2026-11-22T01:02:03.0000000';
+      return 'changed';
+    }
+  };
   const environment = emailTwoFactorEnvironment({
     nodeEnv: 'production',
     demoPasswordOnlyLogin: true,
-    demoPasswordOnlyEmails: [demoUser.email]
+    demoPasswordOnlyEmails: [demoUser.email, forcedDemoUser.email]
   });
   const app = createApp({
-    databasePool: createAuthDatabase([demoUser, otherUser]).getPool,
+    databasePool: createAuthDatabase([demoUser, otherUser, forcedDemoUser]).getPool,
     environment,
-    twoFactorService
+    twoFactorService,
+    accountService,
+    studentRecordsService: { async getOwnStudentRecord() { return null; } },
+    classScheduleService: { async getOwnStudentSchedule() { return []; } }
   });
   app.set('trust proxy', 1);
 
@@ -964,6 +987,58 @@ test('production demo mode skips OTP only for allowlisted accounts and revokes a
     assert.equal(otherLogin.status, 303);
     assert.equal(otherLogin.headers.get('location'), '/login/verify');
     assert.equal(twoFactorService.state.sends, 1);
+
+    const forcedLoginPage = await fetch(`${baseUrl}/login`, { headers: { 'x-forwarded-proto': 'https' } });
+    const forcedLoginCookie = getSessionCookie(forcedLoginPage);
+    const forcedLoginHtml = await forcedLoginPage.text();
+    const forcedLogin = await postForm(baseUrl, '/login', forcedLoginCookie, {
+      _csrf: csrfFromHtml(forcedLoginHtml), email: forcedDemoUser.email, password: 'Correct-Horse-Battery-12'
+    }, { headers: { cookie: forcedLoginCookie, 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-proto': 'https' } });
+    assert.equal(forcedLogin.status, 303);
+    assert.equal(forcedLogin.headers.get('location'), '/login/verify', 'a forced password change never uses demo password-only login');
+    assert.equal(twoFactorService.state.sends, 2);
+    const forcedSessionBeforeOtp = getSessionCookie(forcedLogin);
+    const forcedVerification = await getVerificationForm(baseUrl, forcedSessionBeforeOtp);
+    const verifiedForcedLogin = await postForm(baseUrl, '/login/verify', forcedSessionBeforeOtp, {
+      _csrf: forcedVerification.csrfToken, code: twoFactorService.state.deliveredCode
+    }, { headers: { cookie: forcedSessionBeforeOtp, 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-proto': 'https' } });
+    assert.equal(verifiedForcedLogin.status, 303);
+    assert.equal(verifiedForcedLogin.headers.get('location'), '/student');
+    const forcedSession = getSessionCookie(verifiedForcedLogin);
+    const blockedStudentPage = await fetch(`${baseUrl}/student`, {
+      headers: { cookie: forcedSession, 'x-forwarded-proto': 'https' }, redirect: 'manual'
+    });
+    assert.equal(blockedStudentPage.status, 303);
+    assert.equal(blockedStudentPage.headers.get('location'), '/account/password/required');
+    const requiredPasswordPage = await fetch(`${baseUrl}/account/password/required`, {
+      headers: { cookie: forcedSession, 'x-forwarded-proto': 'https' }, redirect: 'manual'
+    });
+    assert.equal(requiredPasswordPage.status, 200, 'the mounted /account auth middleware permits its forced-password page');
+    const requiredPasswordHtml = await requiredPasswordPage.text();
+    assert.match(requiredPasswordHtml, /Change your temporary password/);
+    const passwordChange = await postForm(baseUrl, '/account/password', forcedSession, {
+      _csrf: csrfFromHtml(requiredPasswordHtml), currentPassword: 'Correct-Horse-Battery-12',
+      password: 'Permanent-Student-Password-88', confirmPassword: 'Permanent-Student-Password-88'
+    }, { headers: { cookie: forcedSession, 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-proto': 'https' } });
+    assert.equal(passwordChange.status, 303);
+    assert.equal(passwordChange.headers.get('location'), '/login?notice=passwordChanged',
+      'the permanent password POST reaches the account handler after OTP');
+    assert.equal(forcedDemoUser.must_change_password, false);
+    const permanentLoginPage = await fetch(`${baseUrl}/login`, { headers: { 'x-forwarded-proto': 'https' } });
+    const permanentLoginCookie = getSessionCookie(permanentLoginPage);
+    const permanentLoginHtml = await permanentLoginPage.text();
+    const permanentLogin = await postForm(baseUrl, '/login', permanentLoginCookie, {
+      _csrf: csrfFromHtml(permanentLoginHtml), email: forcedDemoUser.email, password: 'Permanent-Student-Password-88'
+    }, { headers: { cookie: permanentLoginCookie, 'content-type': 'application/x-www-form-urlencoded', 'x-forwarded-proto': 'https' } });
+    assert.equal(permanentLogin.status, 303);
+    assert.equal(permanentLogin.headers.get('location'), '/student');
+    assert.equal(twoFactorService.state.sends, 2, 'ordinary allowlisted login retains its existing OTP behavior');
+    const permanentSession = getSessionCookie(permanentLogin);
+    const studentPortal = await fetch(`${baseUrl}/student`, {
+      headers: { cookie: permanentSession, 'x-forwarded-proto': 'https' }, redirect: 'manual'
+    });
+    assert.equal(studentPortal.status, 200);
+    assert.match(await studentPortal.text(), /My school day/);
 
     environment.demoPasswordOnlyEmails = [];
     let protectedPage = await fetch(`${baseUrl}/dashboard`, { headers: { cookie: demoCookie, 'x-forwarded-proto': 'https' }, redirect: 'manual' });

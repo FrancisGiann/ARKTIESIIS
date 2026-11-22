@@ -94,7 +94,11 @@ function destroySession(req, res, environment, callback) {
 
 function createRequireAuth({ getPool = defaultGetPool, sql = defaultSql, environment = defaultEnvironment } = {}) {
   return async function requireAuth(req, res, next) {
-    const requestPath = typeof req.path === 'string' ? req.path : req.originalUrl.split('?', 1)[0];
+    // A middleware mounted at /account sees req.path relative to that mount.
+    // Use the original app URL so the forced-password routes match consistently.
+    const requestPath = typeof req.originalUrl === 'string'
+      ? req.originalUrl.split('?', 1)[0]
+      : (typeof req.path === 'string' ? req.path : '/');
     const normalizedPath = requestPath.toLowerCase().replace(/\/+$/, '') || '/';
     const sessionCheckRequest = req.method === 'GET' && normalizedPath === '/session/check';
     const historySessionEndRequest = req.method === 'POST' && normalizedPath === '/session/end-history';

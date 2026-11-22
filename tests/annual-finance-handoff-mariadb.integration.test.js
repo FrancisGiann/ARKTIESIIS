@@ -490,7 +490,7 @@ test('pending annual enrollment hands off assessment, voucher resolution, and ex
       'later-term activation cannot create the legacy surname/date password on a new-flow record');
     assert.equal(Number((await pool.execute('SELECT is_active FROM users WHERE id = ?', [zeroStudentUserId]))[0][0].is_active), 0);
     const credential = await annualEnrollment.issueFirstLoginPasswordForFinance(financeId, zeroAnnualId, Number(zeroStudent.insertId));
-    assert.equal(credential.temporaryPassword, 'integration-only-password');
+    assert.equal(credential.temporaryPassword, 'Zero20080421', 'Finance issues the established surname plus birth-date password once');
     await assert.rejects(annualEnrollment.issueFirstLoginPasswordForFinance(financeId, zeroAnnualId, Number(zeroStudent.insertId)), { status: 409 },
       'Finance cannot issue a second first-login password for the same enrollment');
     await assert.rejects(annualEnrollment.issueFirstLoginPassword(registrarId, zeroAnnualId), { status: 409 },

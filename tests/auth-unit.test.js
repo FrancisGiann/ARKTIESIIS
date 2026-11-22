@@ -123,7 +123,7 @@ test('temporary-password gate checks current database state and blocks direct pr
       clearCookie() {}
     };
     const req = {
-      originalUrl: url, method, session: {
+      originalUrl: url, path: url.split('?', 1)[0].replace(/^\/account(?=\/|$)/, '') || '/', method, session: {
         userId: user.id, authLevel, authFingerprint: createAuthFingerprint(user, environment),
         authSessionVersion: 'session-v1',
         destroy(callback) { callback(null); }
@@ -140,7 +140,7 @@ test('temporary-password gate checks current database state and blocks direct pr
     assert.equal(result.res.statusCode, 303);
     assert.equal(result.res.location, '/account/password/required');
   }
-  const requiredPage = await request('/account/password/required');
+  const requiredPage = await request('/account/password/required?from=login');
   assert.equal(requiredPage.continued, true);
   assert.equal(requiredPage.res.headers['cache-control'], 'private, no-store');
   const passwordPost = await request('/account/password', 'POST');

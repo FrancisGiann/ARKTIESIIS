@@ -58,7 +58,7 @@ test('Finance prints an exact private enrollment sheet and issues the first-logi
       if (!pending) throw new AnnualEnrollmentError('A first-login password is available only while the enrolled student login is pending.', 409);
       pending = false;
       return { annualEnrollmentId: annualId, studentId, studentNo: 'SYNTH-22', firstName: 'Synthetic', lastName: 'Learner',
-        email: 'learner@example.invalid', temporaryPassword: 'OneTime-QA-Password-77' };
+        email: 'learner@example.invalid', temporaryPassword: 'Learner20100514' };
     }
   };
   const app = express();
@@ -121,8 +121,10 @@ test('Finance prints an exact private enrollment sheet and issues the first-logi
     assert.equal(issued.status, 200, issuedHtml);
     assert.equal(issued.headers.get('cache-control'), 'private, no-store');
     assert.equal(issued.headers.get('location'), null, 'the credential response does not redirect or place the secret in a URL');
-    assert.match(issuedHtml, /OneTime-QA-Password-77/);
+    assert.match(issuedHtml, /Learner20100514/);
     assert.match(issuedHtml, /learner@example\.invalid/);
+    assert.match(issuedHtml, /<dt>Email<\/dt>\s*<dd>learner@example\.invalid<\/dd>/);
+    assert.match(issuedHtml, /<dt>Temporary password<\/dt>\s*<dd><code>Learner20100514<\/code><\/dd>/);
     assert.match(issuedHtml, /must complete the existing email sign-in verification and change this password/);
     assert.match(issuedHtml, /Blank Registrar stamp area/);
     assert.match(issuedHtml, /enrollment-sheet-credential/);
@@ -135,7 +137,7 @@ test('Finance prints an exact private enrollment sheet and issues the first-logi
     assert.match(reprintHtml, /learner@example\.invalid/);
     assert.match(reprintHtml, /password reset page/);
     assert.match(reprintHtml, /href="\/password\/forgot"/);
-    assert.doesNotMatch(reprintHtml, /OneTime-QA-Password-77/);
+    assert.doesNotMatch(reprintHtml, /Learner20100514/);
 
     const replay = await fetch(`${baseUrl}/finance/students/22/annual/23/first-login-password`, {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ _csrf: csrfToken })
@@ -152,4 +154,12 @@ test('Finance prints an exact private enrollment sheet and issues the first-logi
     { actorId: 7, annualId: 23, studentId: 22 },
     { actorId: 7, annualId: 23, studentId: 22 }
   ]);
+
+  const css = require('node:fs').readFileSync(path.join(ROOT, 'public/css/finance-ui-followups.css'), 'utf8');
+  assert.match(css, /\.enrollment-sheet-credential__values\s*\{[^}]*grid-template-columns:\s*repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(css, /\.enrollment-sheet-credential__values dd\s*\{[^}]*overflow-wrap:\s*anywhere/);
+  assert.match(css, /\.enrollment-sheet-credential__values\s*\{\s*gap: 0\.04in 0\.2in; margin: 0\.03in 0;\s*\}/,
+    'the two credential fields stay compact for print');
+  assert.match(css, /\.public-body:has\(\.enrollment-sheet-document\)[\s\S]*?page:\s*enrollment-sheet/,
+    'the shared header and enrollment sheet use the same A4 print page');
 });

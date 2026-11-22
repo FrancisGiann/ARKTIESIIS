@@ -453,7 +453,9 @@ function createRouter({ getPool = defaultGetPool, sql = defaultSql, environment 
 
       const mustChangePassword = user.must_change_password === true || user.must_change_password === 1;
       const passwordOnlyLogin = developmentLogin && !mustChangePassword;
-      const demoPasswordOnlyLogin = isDemoPasswordOnlyEmailAllowed(environment, user.email);
+      // A temporary password must always pass through email verification, even
+      // when the account is on the production demo-password allowlist.
+      const demoPasswordOnlyLogin = !mustChangePassword && isDemoPasswordOnlyEmailAllowed(environment, user.email);
       if (!passwordOnlyLogin && !demoPasswordOnlyLogin && !smtpReady()) {
         return res.status(503).render('error', {
           title: 'Login Unavailable',

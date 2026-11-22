@@ -225,6 +225,8 @@ body.finance-assessment-dialog-open { overflow: hidden; }
 @page enrollment-sheet { size: A4; margin: 12mm; }
 
 @media print {
+  .public-body:has(.enrollment-sheet-document),
+  .public-body:has(.enrollment-sheet-document) .finance-statement { page: enrollment-sheet; }
   .enrollment-sheet-document .enrollment-sheet-stamp {
     box-sizing: border-box;
     width: 2.3in;
@@ -270,6 +272,11 @@ body.finance-assessment-dialog-open { overflow: hidden; }
 .enrollment-sheet-credential { padding: 0.45rem 0.6rem; margin: 0.4rem 0; border: 1px solid #555; break-inside: avoid; }
 .enrollment-sheet-credential h2 { margin: 0 0 0.2rem; font-size: 0.95rem; }
 .enrollment-sheet-credential p { margin: 0.15rem 0; }
+.enrollment-sheet-credential__values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; margin: 0.2rem 0; }
+.enrollment-sheet-credential__values > div { min-width: 0; }
+.enrollment-sheet-credential__values dt { font-size: 0.75rem; font-weight: 700; }
+.enrollment-sheet-credential__values dd { margin: 0.05rem 0 0; overflow-wrap: anywhere; }
+.enrollment-sheet-credential__values code { font-size: 0.95em; font-weight: 700; }
 .enrollment-sheet-login-note { margin: 0.35rem 0 0.65rem; font-size: 0.88rem; }
 
 @media print {
@@ -277,6 +284,9 @@ body.finance-assessment-dialog-open { overflow: hidden; }
   .enrollment-sheet-credential { padding: 0.06in 0.14in; margin: 0.08in 0; border-width: 0.7pt; font-size: 8pt; line-height: 1.18; }
   .enrollment-sheet-credential h2 { margin-bottom: 0.03in; font-size: 8.5pt; }
   .enrollment-sheet-credential p { margin: 0.02in 0; }
+  .enrollment-sheet-credential__values { gap: 0.04in 0.2in; margin: 0.03in 0; }
+  .enrollment-sheet-credential__values dt { font-size: 7.5pt; line-height: 1.1; }
+  .enrollment-sheet-credential__values dd { margin-top: 0.01in; line-height: 1.1; }
   .enrollment-sheet-credential code { font-size: 9pt; font-weight: 700; overflow-wrap: anywhere; }
   .enrollment-sheet-document .statement-heading { margin-bottom: 0.2rem !important; }
   .enrollment-sheet-document .statement-heading p { margin: 0.08rem 0; }

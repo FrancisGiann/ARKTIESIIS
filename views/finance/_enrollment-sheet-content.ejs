@@ -9,7 +9,10 @@
   </header>
   <% if (typeof credential !== 'undefined' && credential) { %><section class="enrollment-sheet-credential" aria-labelledby="enrollment-first-login-title">
     <h2 id="enrollment-first-login-title">One-time first-login password</h2>
-    <p><strong>Email:</strong> <%= credential.email || 'Not recorded' %> · <strong>Temporary password:</strong> <code><%= credential.temporaryPassword %></code></p>
+    <dl class="enrollment-sheet-credential__values">
+      <div><dt>Email</dt><dd><%= credential.email || 'Not recorded' %></dd></div>
+      <div><dt>Temporary password</dt><dd><code><%= credential.temporaryPassword %></code></dd></div>
+    </dl>
     <p>Give this password to the student privately. The student must complete the existing email sign-in verification and change this password at first login. If lost, use the existing password reset process.</p>
   </section><% } else if (sheet.email) { %><p class="muted-copy enrollment-sheet-login-note"><strong>Student login:</strong> <%= sheet.email %>. <% if (sheet.first_login_pending) { %>Finance has not issued the first-login password; use the issue-and-print action before giving sign-in details.<% } else { %>Use existing email sign-in verification and password-change rules. If the password is lost, use the <a href="/password/forgot">password reset page</a>.<% } %></p><% } %>
   <section class="finance-panel" aria-labelledby="enrollment-identity-title">

@@ -2563,7 +2563,7 @@ function createAnnualEnrollmentService({
         .input('studentId', sql.Int, Number(owner.student_id))
         .query(`SELECT annual.id, annual.intake_status, annual.account_activation_pending,
             student.id AS student_id, student.student_no, student.first_name, student.middle_name,
-            student.last_name, student.suffix, student.user_id,
+            student.last_name, student.suffix, student.birth_date, student.user_id,
             account.email, account.is_active, account.invitation_required
           FROM annual_enrollments AS annual
           INNER JOIN students AS student ON student.id = annual.student_id
@@ -2586,10 +2586,9 @@ function createAnnualEnrollmentService({
         || row.invitation_required === true || row.invitation_required === 1) {
         throw new AnnualEnrollmentError('The student login is no longer eligible for first-login activation.', 409);
       }
-      const temporaryPassword = createPassword();
-      if (typeof temporaryPassword !== 'string' || Buffer.byteLength(temporaryPassword, 'utf8') < 12
-        || Buffer.byteLength(temporaryPassword, 'utf8') > 72 || !/^[A-Za-z0-9_-]+$/.test(temporaryPassword)) {
-        throw new AnnualEnrollmentError('A valid one-time password could not be generated. Retry or use the password reset process.', 503);
+      const temporaryPassword = createStudentActivationPassword(row.last_name, row.birth_date);
+      if (!temporaryPassword) {
+        throw new AnnualEnrollmentError('The student’s saved surname and valid past birth date are required for first login. Correct the student record and retry.', 409);
       }
       const passwordHash = await hashPassword(temporaryPassword, BCRYPT_ROUNDS);
       const activated = await transaction.request().input('userId', sql.Int, row.user_id)
