@@ -76,6 +76,13 @@ function cookieFrom(response) { return response.headers.get('set-cookie').split(
 function csrfFrom(html) { return html.match(/name="_csrf" value="([^"]+)"/)?.[1]; }
 
 async function signIn(baseUrl, email) {
+        if (statement.includes('UPDATE users SET auth_session_version')) {
+          const user = users.find((candidate) => candidate.id === values.userId);
+          if (!user || !(user.is_active === true || user.is_active === 1)
+            || user.invitation_required === true || user.invitation_required === 1) return { affectedRows: 0 };
+          user.auth_session_version = values.authSessionVersion;
+          return { affectedRows: 1 };
+        }
   const page = await fetch(`${baseUrl}/login`);
   const cookie = cookieFrom(page);
   const token = csrfFrom(await page.text());
@@ -506,9 +513,12 @@ test('teacher submission carries the server stored LRN fingerprint without retur
 test('teacher upload, preview, durable submission, and registrar approval routes enforce CSRF and role boundaries', async () => {
   const passwordHash = await bcrypt.hash('Correct-Horse-Battery-12', 4);
   const users = [
-    { id: 7, email: 'teacher@example.edu', password_hash: passwordHash, role: 'teacher', is_active: true },
-    { id: 8, email: 'other-teacher@example.edu', password_hash: passwordHash, role: 'teacher', is_active: true },
-    { id: 11, email: 'registrar@example.edu', password_hash: passwordHash, role: 'registrar', is_active: true }
+    { id: 7, email: 'teacher@example.edu', password_hash: passwordHash, role: 'teacher', is_active: true,
+      invitation_required: false, must_change_password: false, auth_session_version: '' },
+    { id: 8, email: 'other-teacher@example.edu', password_hash: passwordHash, role: 'teacher', is_active: true,
+      invitation_required: false, must_change_password: false, auth_session_version: '' },
+    { id: 11, email: 'registrar@example.edu', password_hash: passwordHash, role: 'registrar', is_active: true,
+      invitation_required: false, must_change_password: false, auth_session_version: '' }
   ];
   const workbookPath = path.join(__dirname, 'fixtures/grade-import/corrected-mini.xlsx');
   const workbookBytes = await fs.readFile(workbookPath);

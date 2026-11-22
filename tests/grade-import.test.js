@@ -766,11 +766,17 @@ test('confirm rechecks registrar access and four complete cached grades before a
 function authPool(role) {
   const user = {
     id: 7, email: `${role}@example.edu`, password_hash: bcrypt.hashSync('Correct-Horse-Battery-12', 4),
-    role, is_active: true, updated_at_fingerprint: ''
+    role, is_active: true, invitation_required: false, must_change_password: false,
+    auth_session_version: '', updated_at_fingerprint: ''
   };
   return async () => ({
     request() {
-      return requestFor(async (statement) => {
+      return requestFor(async (statement, values) => {
+        if (statement.includes('UPDATE users SET auth_session_version')) {
+          if (values.userId !== user.id || !user.is_active || user.invitation_required) return { affectedRows: 0 };
+          user.auth_session_version = values.authSessionVersion;
+          return { affectedRows: 1 };
+        }
         if (statement.includes('WHERE email = @email')) return { recordset: [user] };
         if (statement.includes('WHERE id = @userId')) return { recordset: [user] };
         throw new Error('Unexpected authentication query.');
