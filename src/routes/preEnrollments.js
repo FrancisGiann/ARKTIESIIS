@@ -3,7 +3,7 @@
 const express = require('express');
 const crypto = require('node:crypto');
 const { ensureCsrfToken, hasValidCsrfToken } = require('../middleware/auth');
-const { PreEnrollmentError, RECEIPT_REQUIREMENTS, PRIOR_GRADE_LEVELS, manilaDate, createPreEnrollmentService } = require('../services/preEnrollmentService');
+const { PreEnrollmentError, RECEIPT_REQUIREMENTS, PRIOR_GRADE_LEVELS, SEX_VALUES, EMERGENCY_RELATIONSHIPS, manilaDate, createPreEnrollmentService } = require('../services/preEnrollmentService');
 const { latestBirthDate } = require('../services/studentRecordsService');
 const { validStudentActivationIdentity } = require('../utils/temporaryPassword');
 const { PROGRAM_CATALOG, TRACKS } = require('../utils/paperProgramCatalog');
@@ -19,7 +19,7 @@ const FORM_ERROR_FIELDS = Object.freeze({
   priorGradeLevel: ['pre-prior-grade', 'Last grade level'], priorSchool: ['pre-prior-school', 'School attended'],
   studentSignaturePresent: ['pre-signature-check', 'Student signature'], studentSignedDate: ['pre-signed-date', 'Student signature date'],
   receivedBy: ['pre-received-by', 'Paper received by'], receivedDate: ['pre-received-date', 'Paper received date'],
-  email: ['pre-email', 'Email'], birthDate: ['pre-birth-date', 'Birth date'], sex: ['pre-sex', 'Gender'],
+  email: ['pre-email', 'Email'], birthDate: ['pre-birth-date', 'Birth date'], sex: ['pre-sex', 'Sex'],
   profilePhone: ['pre-profile-phone', 'Phone'], birthplace: ['pre-birthplace', 'Birthplace'], facebookName: ['pre-facebook-name', 'Facebook name'],
   addressBlockLotStreetPurok: ['student-address-addressBlockLotStreetPurok', 'Student address: Block and lot, street/Purok'],
   addressBarangay: ['student-address-addressBarangay', 'Student address: Barangay'],
@@ -138,6 +138,7 @@ function createPreEnrollmentRouter({ getPool, sql, preEnrollmentService } = {}) 
         envelopeReceiptMode: record ? 'preserve' : 'replace', ...values
       },
       requirements: RECEIPT_REQUIREMENTS, receiptCountDefaults, acceptedReadmissionChoices,
+      sexOptions: SEX_VALUES, emergencyRelationshipOptions: EMERGENCY_RELATIONSHIPS,
       priorGradeLevels: PRIOR_GRADE_LEVELS, latestBirthDate: latestBirthDate(), todayManila: manilaDate(),
       programCatalog: PROGRAM_CATALOG, programTracks: TRACKS, envelopeState, error,
       errorFieldLinks: errorFieldLinks({ fields: errorFields }), hasRecoveredValues: Boolean(error && values && Object.keys(values).length), staleVersion

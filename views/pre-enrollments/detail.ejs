@@ -129,7 +129,7 @@
         <dl class="pre-enrollment-summary">
           <% for (const [label, value, spanTwo] of [
             ['Student name', fullName, true], ['LRN', record.lrn], ['Applicant status', applicantKindLabels[record.applicant_kind] || 'Not recorded'],
-            ['Birth date', displayDate(record.birth_date)], ['Gender', record.sex]
+            ['Birth date', displayDate(record.birth_date)], ['Sex', record.sex]
           ]) { %>
             <div class="<%= spanTwo ? 'pre-enrollment-summary__wide' : '' %>"><dt><%= label %></dt><dd><%= value || '—' %></dd></div>
           <% } %>

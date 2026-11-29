@@ -15,6 +15,10 @@ const READ_ACCEPTED_EVALUATION_ROLES = new Set(['front_desk', 'registrar']);
 const READ_ROLES = new Set([...EDIT_ROLES, 'database_admin']);
 const PAGE_SIZE = 20;
 const PRIOR_GRADE_LEVELS = Object.freeze(['Grade 10', 'Grade 11', 'Grade 12', 'ALS']);
+const SEX_VALUES = Object.freeze(['Male', 'Female']);
+const EMERGENCY_RELATIONSHIPS = Object.freeze([
+  'Mother', 'Father', 'Legal guardian', 'Grandparent', 'Sibling', 'Aunt', 'Uncle', 'Other'
+]);
 const RECEIPT_REQUIREMENTS = Object.freeze([
   ['report_card', 'Report Card (Grade 10 / ALS-AF5)'],
   ['birth_certificate', 'Birth Certificate (PSA / NSO / OLD)'],
@@ -258,14 +262,29 @@ function normalizeRecord(input = {}, { actorName = '', current = null, currentRe
   result.email = withField('email', () => normalizeEmail(input.email));
   result.applicantKind = input.applicantKind === undefined || input.applicantKind === '' ? 'new' : input.applicantKind;
   if (!['new', 'continuing', 'readmission'].includes(result.applicantKind)) throw new PreEnrollmentError('Choose New, Continuing, or Returning after a break.', 400, 'applicantKind');
-  const sex = withField('sex', () => printable(input.sex || '', 'Gender', 20));
-  result.sex = sex ? ({ male: 'Male', female: 'Female', other: 'Other' }[sex.toLowerCase()] || null) : null;
-  if (sex && !result.sex) throw new PreEnrollmentError('Choose Male, Female, or Other for gender.', 400, 'sex');
+  const sex = withField('sex', () => printable(input.sex ?? '', 'Sex', 20));
+  if (!sex) result.sex = null;
+  else if (current && input.sex === current.sex) result.sex = current.sex;
+  else result.sex = SEX_VALUES.find((value) => value.toLowerCase() === sex.toLowerCase()) || null;
+  if (sex && !result.sex) throw new PreEnrollmentError('Choose Male or Female for sex.', 400, 'sex');
   result.birthDate = withField('birthDate', () => normalizeDate(input.birthDate, 'Birth date'));
   result.birthplace = withField('birthplace', () => printable(input.birthplace, 'Birthplace', 160));
   result.facebookName = withField('facebookName', () => validateTextWithLetter(input.facebookName, 'Facebook name', 120));
   result.emergencyContactPerson = withField('emergencyContactPerson', () => validateName(input.emergencyContactPerson, 'Emergency contact person', { maxLength: 160 }));
-  result.emergencyContactRelationship = withField('emergencyContactRelationship', () => validateTextWithLetter(input.emergencyContactRelationship, 'Emergency contact relationship', 80));
+  const emergencyRelationship = withField('emergencyContactRelationship', () => printable(
+    input.emergencyContactRelationship ?? '', 'Emergency contact relationship', 80
+  ));
+  if (!emergencyRelationship) result.emergencyContactRelationship = null;
+  else if (current && input.emergencyContactRelationship === current.emergency_contact_relationship) {
+    result.emergencyContactRelationship = current.emergency_contact_relationship;
+  } else {
+    result.emergencyContactRelationship = EMERGENCY_RELATIONSHIPS.find(
+      (value) => value.toLowerCase() === emergencyRelationship.toLowerCase()
+    ) || null;
+    if (!result.emergencyContactRelationship) {
+      throw new PreEnrollmentError('Choose a listed emergency contact relationship.', 400, 'emergencyContactRelationship');
+    }
+  }
   result.motherName = withField('motherName', () => validateName(input.motherName, 'Mother name', { maxLength: 160 }));
   result.fatherName = withField('fatherName', () => validateName(input.fatherName, 'Father name', { maxLength: 160 }));
   withField('addressBlockLotStreetPurok', () => normalizeProfileAddress(result, input, 'address', current));
@@ -752,10 +771,14 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
     if (status && !['draft', 'ready_for_registrar', 'enrollment_started'].includes(status)) throw new PreEnrollmentError('Choose a valid pre-enrollment status.');
     const page = normalizePage(filters.page);
     const pool = await getPool();
-    await requireActor(pool.request(), actorId, READ_ROLES);
+    const actor = await requireActor(pool.request(), actorId, READ_ROLES);
+    const frontDeskVisibility = actor.role === 'front_desk'
+      ? `AND NOT EXISTS (SELECT 1 FROM annual_enrollments AS linked
+          WHERE linked.pre_enrollment_id = entry.id AND linked.intake_status = 'enrolled')`
+      : '';
     const where = `WHERE (@search = '' OR CONCAT_WS(' ', entry.first_name, entry.middle_name, entry.last_name, entry.suffix) LIKE @searchPattern ESCAPE '~'
         OR entry.lrn LIKE @searchPattern ESCAPE '~') AND (@schoolYear = '' OR entry.school_year = @schoolYear)
-        AND (@status = '' OR entry.status = @status)`;
+        AND (@status = '' OR entry.status = @status) ${frontDeskVisibility}`;
     const params = (request) => request.input('search', sql.NVarChar(100), search)
       .input('searchPattern', sql.NVarChar(210), `%${escapeLike(search)}%`)
       .input('schoolYear', sql.NVarChar(20), schoolYear).input('status', sql.VarChar(30), status);
@@ -899,4 +922,7 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
     openConversion, getForConversion, RECEIPT_REQUIREMENTS };
 }
 
-module.exports = { PreEnrollmentError, RECEIPT_REQUIREMENTS, PRIOR_GRADE_LEVELS, normalizeDate, manilaDate, normalizeRecord, createPreEnrollmentService };
+module.exports = {
+  PreEnrollmentError, RECEIPT_REQUIREMENTS, PRIOR_GRADE_LEVELS, SEX_VALUES, EMERGENCY_RELATIONSHIPS,
+  normalizeDate, manilaDate, normalizeRecord, createPreEnrollmentService
+};

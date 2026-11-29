@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ejs = require('ejs');
 const express = require('express');
-const { normalizeDate, manilaDate, normalizeRecord, RECEIPT_REQUIREMENTS, PRIOR_GRADE_LEVELS, PreEnrollmentError, createPreEnrollmentService } = require('../src/services/preEnrollmentService');
+const { normalizeDate, manilaDate, normalizeRecord, RECEIPT_REQUIREMENTS, PRIOR_GRADE_LEVELS, SEX_VALUES, EMERGENCY_RELATIONSHIPS, PreEnrollmentError, createPreEnrollmentService } = require('../src/services/preEnrollmentService');
 const { createPreEnrollmentRouter } = require('../src/routes/preEnrollments');
 const { requireRole } = require('../src/middleware/roles');
 const { applyAddressInput, latestBirthDate, validateStudent } = require('../src/services/studentRecordsService');
@@ -440,18 +440,69 @@ test('pre-enrollment rejects a future birth date submitted directly to the serve
 
 test('pre-enrollment person fields reject numeric garbage and accept legitimate Unicode names', () => {
   const valid = normalizeRecord(readyInput({
-    facebookName: 'J. Ari 204', emergencyContactPerson: 'José O’Neill', emergencyContactRelationship: 'Guardian 2',
+    facebookName: 'J. Ari 204', emergencyContactPerson: 'José O’Neill', emergencyContactRelationship: 'Legal guardian',
     motherName: 'María-José', fatherName: 'Jean-Luc D’Arcy', motherPhone: '09171234567', fatherPhone: '09171234567'
   }));
   assert.equal(valid.facebookName, 'J. Ari 204');
   assert.equal(valid.emergencyContactPerson, 'José O’Neill');
-  assert.equal(valid.emergencyContactRelationship, 'Guardian 2');
+  assert.equal(valid.emergencyContactRelationship, 'Legal guardian');
   assert.equal(valid.motherPhone, valid.fatherPhone, 'shared household numbers remain valid');
   for (const [field, value] of [
     ['motherName', '12345'], ['fatherName', '0000'], ['emergencyContactPerson', '9876'],
-    ['facebookName', '009988'], ['emergencyContactRelationship', '2']
+    ['facebookName', '009988']
   ]) assert.throws(() => normalizeRecord(readyInput({ [field]: value })), /letter/);
+  assert.throws(() => normalizeRecord(readyInput({ emergencyContactRelationship: 'Guardian 2' })), /listed emergency contact relationship/);
   assert.equal(normalizeRecord(readyInput({ motherName: '', fatherName: '', facebookName: '', emergencyContactPerson: '', emergencyContactRelationship: '' })).motherName, null);
+});
+
+test('pre-enrollment sex and relationship choices validate new input and preserve unchanged legacy values', () => {
+  assert.deepEqual(SEX_VALUES, ['Male', 'Female']);
+  assert.deepEqual(EMERGENCY_RELATIONSHIPS, ['Mother', 'Father', 'Legal guardian', 'Grandparent', 'Sibling', 'Aunt', 'Uncle', 'Other']);
+  assert.equal(normalizeRecord(readyInput({ sex: 'female', emergencyContactRelationship: 'mother' })).sex, 'Female');
+  assert.equal(normalizeRecord(readyInput({ sex: '', emergencyContactRelationship: '' })).emergencyContactRelationship, null);
+  assert.throws(() => normalizeRecord(readyInput({ sex: 'Other' })), /Choose Male or Female for sex/);
+
+  const current = { sex: 'Other', emergency_contact_relationship: 'Guardian 2' };
+  const unchanged = normalizeRecord(readyInput({ sex: 'Other', emergencyContactRelationship: 'Guardian 2' }), { current });
+  assert.equal(unchanged.sex, 'Other');
+  assert.equal(unchanged.emergencyContactRelationship, 'Guardian 2');
+  const edited = normalizeRecord(readyInput({ sex: 'Male', emergencyContactRelationship: 'Other' }), { current });
+  assert.equal(edited.sex, 'Male');
+  assert.equal(edited.emergencyContactRelationship, 'Other');
+});
+
+test('front desk list count and rows exclude only linked enrolled intake sources', async () => {
+  for (const role of ['front_desk', 'registrar', 'database_admin']) {
+    const statements = [];
+    const pool = { request() {
+      return {
+        input() { return this; },
+        async query(statement) {
+          statements.push(statement);
+          if (statement.includes('FROM users AS account')) return { recordset: [{ id: 7, role }] };
+          if (statement.includes('SELECT COUNT(*) AS total')) return { recordset: [{ total: 0 }] };
+          return { recordset: [] };
+        }
+      };
+    } };
+    const service = createPreEnrollmentService({ getPool: async () => pool, sql: {
+      Int: 'int', NVarChar: () => 'nvarchar', VarChar: () => 'varchar'
+    } });
+    const result = await service.list('7', { search: 'Santos', schoolYear: '2027-2028', status: 'ready_for_registrar', page: '2' });
+    assert.equal(result.filters.search, 'Santos');
+    assert.equal(result.filters.schoolYear, '2027-2028');
+    assert.equal(result.filters.status, 'ready_for_registrar');
+    const queries = statements.filter((statement) => statement.includes('FROM pre_enrollments AS entry'));
+    assert.equal(queries.length, 2, 'the filtered count and paginated rows share the same list predicate');
+    for (const query of queries) {
+      assert.match(query, /entry\.first_name/);
+      if (role === 'front_desk') {
+        assert.match(query, /NOT EXISTS \(SELECT 1 FROM annual_enrollments AS linked[\s\S]*linked\.intake_status = 'enrolled'/);
+      } else {
+        assert.doesNotMatch(query, /linked\.intake_status = 'enrolled'/);
+      }
+    }
+  }
 });
 
 test('receipt counts require a received original or photocopy and stay independent', () => {
@@ -945,6 +996,10 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
             details_json: JSON.stringify({ demoFixture: { fixtureType: 'hostinger-demo-legacy-intake-v2' } })
           }];
         }
+        if (id === '9342bc01-2a68-4f19-a7fd-4d5bb1d83261') {
+          record.sex = 'Other';
+          record.emergency_contact_relationship = 'Guardian 2';
+        }
         if (['b342bc01-2a68-4f19-a7fd-4d5bb1d83261', 'd342bc01-2a68-4f19-a7fd-4d5bb1d83261'].includes(id)) {
           record.linkedAnnualEnrollment = {
             id: id === 'd342bc01-2a68-4f19-a7fd-4d5bb1d83261' ? 72 : 71,
@@ -998,6 +1053,13 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
     assert.match(newFormHtml, /src="\/js\/paper-program-fields\.js" defer/);
     assert.match(newFormHtml, /Three long brown envelopes received/);
     assert.match(newFormHtml, /<label for="pre-email">Email<\/label>/);
+    assert.match(newFormHtml, /<label for="pre-sex">Sex <span class="muted-copy">\(optional\)<\/span><\/label>/);
+    for (const value of SEX_VALUES) assert.match(newFormHtml, new RegExp(`<option value="${value}"`));
+    assert.doesNotMatch(newFormHtml, /<option value="Other">/,
+      'new pre-enrollment forms offer only Male, Female, and blank sex values');
+    assert.match(newFormHtml, /<select id="pre-emergency-relationship" name="emergencyContactRelationship">/);
+    for (const value of EMERGENCY_RELATIONSHIPS) assert.ok(newFormHtml.includes(`value="${value}"`), `${value} relationship option is present`);
+    assert.match(newFormHtml, /Optional student profile, address, family, and emergency details[\s\S]*?These details are not required to submit the paper record as Ready/);
     assert.match(newFormHtml, /aria-describedby="pre-email-help"/);
     assert.match(newFormHtml, /id="pre-email-help">This email will be used for the student’s account\./);
     assert.ok(newFormHtml.indexOf('<label for="pre-email">Email</label>') < newFormHtml.indexOf('data-pre-enrollment-optional-profile'),
@@ -1156,7 +1218,7 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
       'Emergency contact', 'Program and previous school', 'Signature and office record', 'Entered by']) {
       assert.ok(detailHtml.includes(label), `detail presents the grouped ${label} information`);
     }
-    for (const label of ['Email', 'Gender', 'Birthplace', 'Facebook name', 'Student address',
+    for (const label of ['Email', 'Sex', 'Birthplace', 'Facebook name', 'Student address',
       'Block 2', 'ZIP code', 'Emergency contact', 'Mother’s name', 'Father’s phone', '012345678901, 2027-2028, Grade 11']) {
       assert.ok(detailHtml.includes(label), `detail shows saved profile or evaluation binding ${label}`);
     }
@@ -1214,6 +1276,13 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
     assert.ok(choicesCalls.some(([actorId]) => actorId === roleIds.registrar), 'the correction route asks the service for registrar-authorized identity choices');
     assert.doesNotMatch(registrarEditHtml, /Prior progress|Evidence reviewed|Decision reason/,
       'paper correction gets no private academic evaluation notes');
+    assert.match(registrarEditHtml, /<label for="pre-sex">Sex/);
+    const legacyProfileEdit = await fetch(`${origin}/pre-enrollments/9342bc01-2a68-4f19-a7fd-4d5bb1d83261/edit`, {
+      headers: { 'x-test-role': 'registrar' }
+    });
+    const legacyProfileEditHtml = await legacyProfileEdit.text();
+    assert.match(legacyProfileEditHtml, /<option value="Other" selected>Historical value \(preserve\): Other<\/option>/);
+    assert.match(legacyProfileEditHtml, /<option value="Guardian 2" selected>Historical value \(preserve\): Guardian 2<\/option>/);
     const csrfCorrection = await fetch(`${origin}/pre-enrollments/a342bc01-2a68-4f19-a7fd-4d5bb1d83261`, {
       method: 'POST', headers: { 'x-test-role': 'registrar', 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ _csrf: csrfToken, version: '2', schoolYear: '2027-2028', applicantKind: 'readmission',
