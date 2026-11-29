@@ -185,6 +185,24 @@ function schoolYearStartYear(value) {
   return match ? Number(match[1]) : null;
 }
 
+function summarizeCanonicalAnnualBalances(charges) {
+  const annualByYear = new Map();
+  for (const charge of charges || []) {
+    const year = String(charge.school_year || '');
+    const dueCents = parseMoneyCents(String(charge.remaining_amount ?? charge.remaining_due ?? '0.00'), {
+      allowNegative: true, allowZero: true
+    });
+    annualByYear.set(year, (annualByYear.get(year) || 0n) + dueCents);
+  }
+  const allYearsAnnualBalanceCents = [...annualByYear.values()].reduce((sum, amount) => sum + amount, 0n);
+  const annualBalanceSchoolYear = [...annualByYear.keys()].sort().at(-1) || null;
+  return {
+    allYearsAnnualBalanceCents,
+    annualBalanceSchoolYear,
+    annualBalanceCents: annualBalanceSchoolYear ? annualByYear.get(annualBalanceSchoolYear) : 0n
+  };
+}
+
 function annualTermOrder(value) {
   const match = /^(?:term|trimester)\s*([1-3])$/i.exec(String(value || '').trim());
   return match ? Number(match[1]) : null;
@@ -3373,19 +3391,8 @@ function createAnnualFinanceService({
         return Number.isInteger(placementTermNumber) && placementTermNumber < currentTermNumber;
       }).reduce((sum, term) => sum + term.outstandingCents, 0n)
       : 0n;
-    const annualByYear = new Map();
-    for (const charge of charges) {
-      const year = String(charge.school_year);
-      const priorAmount = annualByYear.get(year) || 0n;
-      annualByYear.set(year, priorAmount
-        + parseMoneyCents(String(charge.amount || '0.00'), { allowZero: true })
-        + parseMoneyCents(String(charge.adjustments || '0.00'), { allowNegative: true, allowZero: true })
-        - parseMoneyCents(String(charge.allocated || '0.00'), { allowZero: true }));
-    }
-    const allYearsAnnualBalanceCents = [...annualByYear.values()].reduce((sum, amount) => sum + amount, 0n);
-    const annualBalanceSchoolYear = [...annualByYear.keys()].sort().at(-1) || null;
-    const annualBalanceCents = annualBalanceSchoolYear ? annualByYear.get(annualBalanceSchoolYear) : 0n;
-    const totalBalanceCents = legacyCents + openingDueCents + allYearsAnnualBalanceCents;
+    const annualBalances = summarizeCanonicalAnnualBalances(charges);
+    const totalBalanceCents = legacyCents + openingDueCents + annualBalances.allYearsAnnualBalanceCents;
     const allocationHistory = annotateRestatementSyntheticPlacementAllocations(
       annotateRestatementSourceAllocations(allocationHistoryResult.recordset || [], sourceAllocationPurposeById),
       syntheticPlacementPurposeById
@@ -3406,9 +3413,9 @@ function createAnnualFinanceService({
         annualAdjustments: formatMoneyCents(adjustmentsCents),
         annualPayments: formatMoneyCents(paymentsCents),
         reconciledLegacyCredits: formatMoneyCents(legacyReconciledCents),
-        annualBalanceSchoolYear,
-        annualBalance: formatMoneyCents(annualBalanceCents),
-        allYearsAnnualBalance: formatMoneyCents(allYearsAnnualBalanceCents),
+        annualBalanceSchoolYear: annualBalances.annualBalanceSchoolYear,
+        annualBalance: formatMoneyCents(annualBalances.annualBalanceCents),
+        allYearsAnnualBalance: formatMoneyCents(annualBalances.allYearsAnnualBalanceCents),
         totalBalance: formatMoneyCents(totalBalanceCents),
         currentTermOutstanding: formatMoneyCents(currentTermOutstanding),
         priorTermYearDebt: formatMoneyCents(priorDebt),

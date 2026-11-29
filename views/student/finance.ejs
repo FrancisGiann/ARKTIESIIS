@@ -45,6 +45,18 @@
         </dl>
       </section>
 
+      <details class="student-finance-arithmetic">
+        <summary>How school-year fees due are calculated</summary>
+        <p>Across all school years, assessed fees minus approved waivers and exemptions, plus signed adjustments, minus net payments applied equals the fees due shown above. Unused payment credit stays separate until Finance applies it.</p>
+        <dl>
+          <div><dt>Assessed fees</dt><dd><%= pesoAmount(summary.annualArithmetic.assessedFees) %></dd></div>
+          <div><dt>Approved waivers and exemptions</dt><dd>−<%= pesoAmount(summary.annualArithmetic.waiversAndExemptions) %></dd></div>
+          <div><dt>Signed adjustments</dt><dd><%= pesoAmount(summary.annualArithmetic.signedAdjustments) %></dd></div>
+          <div><dt>Net payments applied</dt><dd>−<%= pesoAmount(summary.annualArithmetic.netApplied) %></dd></div>
+          <div><dt>School-year fees due</dt><dd><%= pesoAmount(summary.annualArithmetic.feesDue) %></dd></div>
+        </dl>
+      </details>
+
       <% if (showTermBalanceContext) { %><details class="student-finance-term-context">
         <summary>Term balance context</summary>
         <p>These term figures are already included in school-year fees due above. They are reference views and are not added again.</p>

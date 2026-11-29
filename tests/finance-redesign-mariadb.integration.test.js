@@ -213,8 +213,10 @@ test('Finance status links open real paginated MariaDB rosters and annual accoun
       );
       const assessmentId = Number(createdAssessment.insertId);
       const installments = options.wholeTerm ? ['Term 1'] : ['DP', 'Prelim', 'Midterm', 'Finals'];
-      const grossPerLine = options.waived ? '100.00' : '100.00';
-      const payableTotal = options.waived ? '0.00' : String(installments.length * 100) + '.00';
+      const amount = options.bookAmount || '100.00';
+      const grossPerLine = options.grossAmount || '100.00';
+      const waivedAmount = options.waivedAmount || (options.waived ? '100.00' : '0.00');
+      const payableTotal = options.waived ? '0.00' : String(installments.length * Number(amount)) + '.00';
       const [createdConfirmation] = await appPool.execute(
         `INSERT INTO annual_registrar_confirmations
           (annual_enrollment_id, student_id, school_year, grade_level, entry_enrollment_id, assessment_id, schedule_id, schedule_version,
@@ -225,14 +227,13 @@ test('Finance status links open real paginated MariaDB rosters and annual accoun
       assert.ok(createdConfirmation.insertId);
       const chargeIds = new Map();
       for (const installment of installments) {
-        const amount = '100.00';
         const scheduleLineId = options.wholeTerm ? null : scheduleLineIds.get(installment);
         const [charge] = await appPool.execute(
           `INSERT INTO assessed_charges
             (assessment_id, annual_enrollment_id, enrollment_id, schedule_line_id, fee_category, line_name, installment,
              amount, gross_amount, waived_amount)
            VALUES (?, ?, ?, ?, 'tuition', 'Tuition', ?, ?, ?, ?)`,
-          [assessmentId, createdAnnualId, enrollmentId, scheduleLineId, installment, amount, grossPerLine, options.waived ? '100.00' : '0.00']
+          [assessmentId, createdAnnualId, enrollmentId, scheduleLineId, installment, amount, grossPerLine, waivedAmount]
         );
         chargeIds.set(installment, Number(charge.insertId));
       }
@@ -293,6 +294,9 @@ test('Finance status links open real paginated MariaDB rosters and annual accoun
       reversed: await createAssessedStudent('FIN-REDESIGN-REVERSED', 'Reversed'),
       released: await createAssessedStudent('FIN-REDESIGN-RELEASED', 'Released'),
       adjusted: await createAssessedStudent('FIN-REDESIGN-ADJUSTED', 'Adjusted', { adjusted: true }),
+      grossBookMismatch: await createAssessedStudent('FIN-REDESIGN-GROSS-BOOK', 'GrossBook', {
+        bookAmount: '100.00', grossAmount: '120.00', waivedAmount: '20.00'
+      }),
       legacyReconciled: await createAssessedStudent('FIN-REDESIGN-LEGACY', 'Legacy')
     };
     await addAnnualPaymentAllocation(assessedScenarios.partial, 'DP', '25.00');
@@ -669,10 +673,15 @@ test('Finance status links open real paginated MariaDB rosters and annual accoun
       [assessedScenarios.reversed, 'reversed payment'],
       [assessedScenarios.released, 'released allocation'],
       [assessedScenarios.adjusted, 'negative adjustment'],
+      [assessedScenarios.grossBookMismatch, 'gross amount, book amount, and waiver reconciliation'],
       [assessedScenarios.settled, 'fully paid charges plus unused credit']
     ]) {
       const ledger = await strictAnnual.getStudentLedger(actorId, scenario.studentId);
       assertLedgerBreakdownReconciles(ledger, label);
+      if (scenario === assessedScenarios.grossBookMismatch) {
+        assert.equal(ledger.summary.allYearsAnnualBalance, '400.00', 'canonical fee due uses four net book amounts of 100.00');
+        assert.equal(ledger.summary.totalBalance, '400.00', 'total balance reconciles fees due with zero prior balances');
+      }
     }
     const [creditPayment] = await appPool.execute(`INSERT INTO finance_payments
         (student_id, amount, payment_date, reference_no, receipt_issued, idempotency_key, request_fingerprint, recorded_by, is_reversed)

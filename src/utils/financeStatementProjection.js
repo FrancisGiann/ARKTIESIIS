@@ -128,12 +128,25 @@ function createStatementProjection(ledger, { includeStaffFeeApplications = false
     return projected;
   });
   const annualFeeBalance = charges.reduce((sum, charge) => sum + moneyCents(charge.due_amount), 0n);
+  const annualArithmeticCents = charges.reduce((total, charge) => ({
+    assessedFees: total.assessedFees + moneyCents(charge.assessed_amount),
+    waiversAndExemptions: total.waiversAndExemptions + moneyCents(charge.coverage_amount),
+    signedAdjustments: total.signedAdjustments + moneyCents(charge.other_adjustments),
+    netApplied: total.netApplied + moneyCents(charge.applied_amount)
+  }), { assessedFees: 0n, waiversAndExemptions: 0n, signedAdjustments: 0n, netApplied: 0n });
   const chargeGroups = groupCharges(charges);
   return {
     ...statementLedger,
     summary: {
       ...(ledger.summary || {}),
       annualFeeBalance: moneyText(annualFeeBalance),
+      annualArithmetic: {
+        assessedFees: moneyText(annualArithmeticCents.assessedFees),
+        waiversAndExemptions: moneyText(annualArithmeticCents.waiversAndExemptions),
+        signedAdjustments: moneyText(annualArithmeticCents.signedAdjustments),
+        netApplied: moneyText(annualArithmeticCents.netApplied),
+        feesDue: moneyText(annualFeeBalance)
+      },
       showPreviousAccountBalance: moneyCents(ledger.summary?.unattributedLegacyBalance) !== 0n,
       showPreviouslyConfirmedBalance: moneyCents(ledger.summary?.openingLiabilityDue) !== 0n
     },

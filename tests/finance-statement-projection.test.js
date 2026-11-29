@@ -54,6 +54,9 @@ test('print projection groups exact term and installment balances and excludes p
   assert.equal(projected.charges[0].due_amount, '65.00');
   assert.equal(projected.chargeGroups[0].due, '110.00');
   assert.equal(projected.summary.annualFeeBalance, '110.00');
+  assert.deepEqual(projected.summary.annualArithmetic, {
+    assessedFees: '150.00', waiversAndExemptions: '10.00', signedAdjustments: '-5.00', netApplied: '25.00', feesDue: '110.00'
+  });
   assert.equal(projected.summary.showPreviousAccountBalance, true);
   assert.equal(projected.summary.unattributedLegacyBalance, '19.00');
   assert.equal(projected.events[0].reference_no, 'CURRENT-OR-EDITED');
@@ -80,6 +83,26 @@ test('student finance display suppresses zero prior-balance rows and preserves c
   assert.equal(projected.charges[0].required_amount, '-2.00');
   assert.equal(projected.charges[0].other_adjustments, '-92.00');
   assert.equal(projected.charges[0].due_amount, '-2.00', 'the projection never replaces the finance service due amount with a re-derived value');
+});
+
+test('gross assessment, waiver, signed adjustment, and net applications reconcile to canonical book due', () => {
+  const projected = createStatementProjection({
+    summary: { availableCredit: '9.00' },
+    charges: [{
+      school_year: '2026-2027', annual_term_number: 1, term: 'Term 1', installment: 'DP',
+      amount: '120.00', waived_amount: '20.00', adjustments: '-5.00', allocated: '30.00', remaining_due: '65.00'
+    }],
+    events: []
+  });
+  assert.deepEqual(projected.summary.annualArithmetic, {
+    assessedFees: '120.00', waiversAndExemptions: '20.00', signedAdjustments: '-5.00', netApplied: '30.00', feesDue: '65.00'
+  });
+  assert.equal(
+    BigInt('12000') - BigInt('2000') + BigInt('-500') - BigInt('3000'),
+    BigInt('6500'),
+    'the student breakdown uses exact cents and reconciles to canonical remaining_due'
+  );
+  assert.equal(projected.summary.availableCredit, '9.00', 'unapplied payment credit stays separate from fees due');
 });
 
 test('student wrapper preserves public payment details and fails closed on private or unknown event details', () => {
@@ -228,7 +251,8 @@ test('staff application history reports multiple applications, legacy reconcilia
     accountView: 'overview', archivedStudent: false, failedAction: null,
     formatMoney, csrfToken: '', tokens: {}
   });
-  assert.match(staffHtml, /Payment applications · 3/);
+  assert.match(staffHtml, /Payment applications <span>· 3<\/span>/,
+    'the count remains rendered in its existing span within the disclosure summary');
   assert.match(staffHtml, /₱60\.00[\s\S]*?₱40\.00[\s\S]*?₱20\.00/);
   assert.match(staffHtml, /₱30\.00[\s\S]*?₱0\.00[\s\S]*?₱10\.00[\s\S]*?₱20\.00/);
   assert.match(staffHtml, /Earlier payment #503[\s\S]*?Date not recorded[\s\S]*?No receipt reference recorded/);

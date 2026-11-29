@@ -41,6 +41,51 @@ test('shared finance fee breakdown keeps its disclosure and layout elements prop
   assert.deepEqual(stack, [], 'every shared fee breakdown element must close within its parent layout');
 });
 
+test('student ledger totals aggregate canonical signed due including prior balances once', async () => {
+  const statements = [];
+  const transaction = {
+    request() {
+      const values = {};
+      return {
+        input(name, _type, value) { values[name] = value; return this; },
+        async query(statement) {
+          statements.push(statement);
+          if (statement.includes('SELECT id, role FROM users')) return { recordset: [{ id: 7, role: 'finance' }] };
+          if (statement.includes('SELECT student.id, student.student_no')) return { recordset: [{
+            id: 22, student_no: 'S-22', lrn: '001234567890', first_name: 'Alex', middle_name: '', last_name: 'Kim',
+            suffix: '', status: 'active'
+          }] };
+          if (statement.includes('AS unattributed_legacy_balance')) return { recordset: [{
+            unattributed_legacy_balance: '30.00', opening_liability_due: '5.00', assessed_charges: '170.00',
+            adjustments: '-5.00', annual_payments: '75.00', legacy_reconciled_amount: '0.00', available_credit: '0.00'
+          }] };
+          if (statement.includes('SELECT charge.id AS charge_id')) return { recordset: [
+            { charge_id: 1, school_year: '2025-2026', amount: '10.00', waived_amount: '0.00', adjustments: '0.00', allocated: '20.00', remaining_due: '-10.00' },
+            { charge_id: 2, school_year: '2026-2027', amount: '120.00', waived_amount: '20.00', adjustments: '-5.00', allocated: '30.00', remaining_due: '65.00' },
+            { charge_id: 3, school_year: '2026-2027', amount: '50.00', waived_amount: '0.00', adjustments: '0.00', allocated: '45.00', remaining_due: '5.00' }
+          ] };
+          return { recordset: [] };
+        }
+      };
+    },
+    async begin() {}, async commit() {}, async rollback() {}
+  };
+  const service = createAnnualFinanceService({
+    getPool: async () => ({}),
+    sql: { Int: 'INT', Bit: 'BIT', NVarChar: () => 'NVARCHAR', ISOLATION_LEVEL: { SERIALIZABLE: 'SERIALIZABLE' } },
+    transactionFactory: () => transaction
+  });
+
+  const ledger = await service.getStudentLedger(7, 22, 'finance');
+  assert.equal(ledger.summary.annualBalanceSchoolYear, '2026-2027');
+  assert.equal(ledger.summary.annualBalance, '70.00');
+  assert.equal(ledger.summary.allYearsAnnualBalance, '60.00', 'canonical due includes the earlier negative year balance');
+  assert.equal(ledger.summary.totalBalance, '95.00', 'unattributed and confirmed previous balances are added once');
+  assert.equal(ledger.charges[1].remaining_amount, '65.00', 'the 120 gross assessment uses its canonical book due after waiver and allocation');
+  assert.ok(statements.some((statement) => statement.includes('v_finance_assessed_charge_due')),
+    'the synthetic fixture follows the ledger query path backed by MariaDB canonical due');
+});
+
 function responseRecorder() {
   return {
     statusCode: 200,
