@@ -35,12 +35,13 @@
   <script src="/js/password-clipboard.js" defer></script>
   <% if (typeof authHistoryPage === 'boolean' && authHistoryPage) { %><script src="/js/auth-history-session-end.js"></script><% } %>
 </head>
-<body class="<%= typeof currentUser !== 'undefined' && currentUser && typeof navigationItems !== 'undefined' ? `workspace-body${currentUser.role === 'registrar' ? ' workspace-body--registrar' : ''}${navigationItems.some((item) => item.current && item.id?.startsWith('finance-')) ? ' workspace-body--finance' : ''}` : 'public-body' %>"<% if (pageSessionGuardEnabled) { %> data-page-session-binding="<%= pageSessionBinding %>"<% } %>>
+<body class="<%= typeof currentUser !== 'undefined' && currentUser && typeof navigationItems !== 'undefined' ? `workspace-body${currentUser.role === 'registrar' ? ' workspace-body--registrar' : ''}${currentUser.role === 'student' ? ' workspace-body--student' : ''}${navigationItems.some((item) => item.current && item.id?.startsWith('finance-')) ? ' workspace-body--finance' : ''}` : 'public-body' %>"<% if (pageSessionGuardEnabled) { %> data-page-session-binding="<%= pageSessionBinding %>"<% } %>>
 <a class="skip-link" href="#main-content">Skip to main content</a>
 <% if (typeof currentUser !== 'undefined' && currentUser && typeof navigationItems !== 'undefined') { %>
   <% const roleLabels = { database_admin: 'Database administrator', registrar: 'Registrar', front_desk: 'Front desk', teacher: 'Teacher', finance: 'Finance', student: 'Student' }; %>
   <% const workspaceHomes = { database_admin: '/admin', registrar: '/registrar', front_desk: '/front-desk', teacher: '/teacher', finance: '/finance/overview', student: '/student' }; %>
   <% const currentNavItem = navigationItems.find((item) => item.current); %>
+  <% const studentHeaderItems = navigationItems.filter((item) => item.headerMenu); %>
   <div class="app-shell">
     <header class="app-header">
       <a class="brand" href="<%= workspaceHomes[currentUser.role] || '/' %>" aria-label="ARKTIESIIS, Ark Technological Institute Education System Inc., Main Branch">
@@ -68,6 +69,16 @@
         </div>
       </details>
       <div class="app-header__user">
+        <% if (studentHeaderItems.length) { %>
+          <details class="student-header-nav">
+            <summary>Student</summary>
+            <nav aria-label="Student pages">
+              <% for (const item of studentHeaderItems) { %>
+                <a href="<%= item.href %>"<% if (item.current) { %> aria-current="page"<% } %>><%= item.label %></a>
+              <% } %>
+            </nav>
+          </details>
+        <% } %>
         <span class="role-label"><%= roleLabels[currentUser.role] || 'School account' %></span>
         <a class="account-shortcut<%= currentNavItem?.id === 'account' ? ' is-current' : '' %>" href="/account"<% if (currentNavItem?.id === 'account') { %> aria-current="page"<% } %>>Account settings</a>
         <form method="post" action="/logout" data-confirm data-confirm-title="Sign out?" data-confirm-message="Are you sure you want to sign out?" data-confirm-accept-label="Sign out">

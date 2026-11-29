@@ -72,9 +72,18 @@ time, .tabular, .finance-balance-line strong { font-variant-numeric: tabular-num
 .brand__institution { margin-top: 0.12rem; color: var(--muted); font-size: 0.77rem; }
 .brand__branch { margin-top: 0.2rem; color: var(--accent); font-size: 0.73rem; font-weight: 680; }
 .app-header__user { display: flex; align-items: center; justify-content: flex-end; gap: 1rem; }
+.workspace-body--student .app-header__user > .role-label { display: none; }
 .role-label { color: var(--muted); font-size: 0.88rem; font-weight: 650; }
 .account-shortcut { color: var(--ink-soft); font-size: 0.9rem; font-weight: 650; }
 .app-header__user form { margin: 0; }
+.student-header-nav { position: relative; }
+.student-header-nav > summary { display: flex; min-height: 2.75rem; align-items: center; gap: 0.5rem; padding: 0.45rem 0.7rem; color: var(--ink); background: #fff; border: 1px solid var(--line-strong); border-radius: var(--radius-control); cursor: pointer; font-size: 0.83rem; font-weight: 700; list-style: none; white-space: nowrap; }
+.student-header-nav > summary::-webkit-details-marker { display: none; }
+.student-header-nav > summary::after { width: 0.45rem; height: 0.45rem; content: ""; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg) translateY(-0.12rem); }
+.student-header-nav[open] > summary::after { transform: rotate(225deg) translate(-0.08rem, -0.04rem); }
+.student-header-nav nav { position: absolute; z-index: 30; top: calc(100% + 0.45rem); right: 0; display: grid; width: min(20rem, calc(100vw - 1.25rem)); gap: 0.15rem; padding: 0.55rem; background: #fff; border: 1px solid var(--line); border-radius: var(--radius-panel); box-shadow: 0 0.75rem 1.8rem rgb(21 49 57 / 16%); }
+.student-header-nav nav a { display: flex; min-height: 2.75rem; align-items: center; padding: 0.5rem 0.6rem; color: var(--ink-soft); border-radius: 0.4rem; font-size: 0.88rem; font-weight: 600; text-decoration: none; }
+.student-header-nav nav a:hover, .student-header-nav nav a[aria-current="page"] { color: var(--accent); background: var(--accent-soft); }
 .sign-out-button, .text-button { padding: 0; color: var(--accent); background: transparent; border: 0; cursor: pointer; font-weight: 700; }
 .sign-out-button:hover, .text-button:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 0.2em; }
 .app-nav { display: flex; min-height: 3.35rem; align-items: stretch; gap: 0.15rem; overflow-x: auto; padding: 0 max(1.25rem, calc((100vw - var(--content-width)) / 2)); background: var(--surface); border-bottom: 1px solid var(--line); scrollbar-width: thin; }
@@ -1264,8 +1273,6 @@ label { font-size: 0.84rem; }
 
 /* Student home: term, today's classes, then the rest of the record. */
 .student-home { padding-top: 1.7rem; }
-.student-quick-links { display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; padding: 0.2rem 0 0.85rem; }
-.student-quick-links a { display: inline-flex; min-height: 2.75rem; align-items: center; color: var(--accent); font-size: 0.84rem; font-weight: 700; }
 .student-welcome { align-items: center; padding: 1.1rem 1.25rem; margin-bottom: 1.1rem; background: var(--surface-soft); border: 1px solid var(--line); border-radius: var(--radius-panel); }
 .student-welcome h1 { margin-bottom: 0.35rem; font-size: clamp(1.8rem, 3vw, 2.25rem); font-weight: 740; letter-spacing: -0.025em; }
 .student-welcome p { margin: 0; color: var(--ink-soft); font-size: 0.88rem; }
@@ -1489,6 +1496,12 @@ label { font-size: 0.84rem; }
   .mobile-nav__link:hover, .mobile-nav__link.is-current { color: var(--accent); background: var(--accent-soft); }
   .app-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 0.75rem; padding: 0.65rem 1rem; }
   .app-header__user { grid-column: 1 / -1; width: 100%; justify-content: flex-end; gap: 0.9rem; padding: 0.45rem 0 0; border-top: 1px solid #edf0f0; }
+  .workspace-body--student .app-header { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .workspace-body--student .app-header .mobile-nav { grid-column: 2; grid-row: 1; }
+  .workspace-body--student .app-header .app-header__user { display: flex; grid-column: 3; grid-row: 1; width: auto; padding: 0; margin: 0; border: 0; }
+  .workspace-body--student .app-header__user > .role-label,
+  .workspace-body--student .app-header__user > .account-shortcut,
+  .workspace-body--student .app-header__user > form { display: none; }
   .finance-payment-confirmation__identity { align-items: flex-start; }
   .finance-payment-confirmation__identity > img { width: 2.9rem; height: 2.9rem; }
   .page-shell { width: min(calc(100% - 2rem), 77rem); padding: 1.45rem 0 2.5rem; }

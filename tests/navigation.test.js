@@ -203,6 +203,15 @@ test('student section navigation uses real server pages with path-specific curre
   }
   const links = buildNavigation('student').items.filter((item) => item.id !== 'account');
   assert.ok(links.every((item) => !item.href.includes('#')), 'student navigation destinations are not in-page anchors');
+  const studentNavigation = buildNavigation('student', '/student/grades');
+  assert.deepEqual(studentNavigation.items.filter((item) => item.headerMenu).map(({ id, label, current }) => ({ id, label, current })), [
+    { id: 'grades', label: 'My grades', current: true },
+    { id: 'finance', label: 'Fees & payments', current: false },
+    { id: 'documents', label: 'My documents', current: false },
+    { id: 'enrollment', label: 'Enrollment progress', current: false }
+  ]);
+  assert.deepEqual(studentNavigation.groups.flatMap((group) => group.items.map((item) => item.id)), ['home', 'schedule', 'records'],
+    'moved student destinations do not remain in the sidebar or mobile workspace menu');
   assert.equal(buildNavigation('registrar', '//').currentPage, null, 'malformed network-path input does not make navigation throw');
 });
 
@@ -280,7 +289,7 @@ test('authenticated navigation only exposes destinations available to each role'
     { role: 'front_desk', path: '/pre-enrollments', labels: ['Pre-enrollment records'], hrefs: ['/pre-enrollments'], forbidden: ['/registrar/records', '/registrar/grade-submissions', '/finance', '/documents', '/admin'] },
     { role: 'teacher', path: '/teacher', labels: ['My classes', 'Submit grades'], forbidden: ['/registrar/records', '/registrar/grade-submissions', '/finance', '/admin'] },
     { role: 'finance', path: '/finance', labels: ['Overview', 'Student accounts', 'Assessments', 'Fee schedules', 'Reports', 'Departure fee reviews', 'Retake review', 'Unfinished reviews'], hrefs: ['/finance/overview', '/finance', '/finance/assessments', '/finance/schedules', '/finance/reports', '/finance/departures', '/finance/retake-referrals', '/finance/review-drafts'], forbidden: ['/registrar/records', '/documents', '/admin'] },
-    { role: 'student', path: '/student', labels: ['Home', 'Class schedule', 'Grades', 'Fees &amp; payments', 'My records', 'Documents', 'Enrollment progress'], forbidden: ['/registrar/records', '/finance', '/admin'] }
+    { role: 'student', path: '/student', labels: ['Home', 'Class schedule', 'My records'], forbidden: ['/registrar/records', '/finance', '/admin'] }
   ];
 
   for (const scenario of cases) {
@@ -371,11 +380,12 @@ test('authenticated navigation only exposes destinations available to each role'
         const main = html.match(/<main class="page-shell student-home"[\s\S]*?<\/main>/)?.[0];
         assert.ok(main, 'student home content should render');
         assert.match(main, /Your current school day at a glance/);
-        assert.match(main, /student-quick-links/);
         assert.match(main, /href="\/student\/schedule">View full schedule/);
         assert.match(main, /href="\/student\/records">My profile/);
-        for (const href of ['/student/grades', '/student/finance', '/documents']) {
-          assert.match(main, new RegExp(`href="${href.replaceAll('/', '\\/')}`), `${href} is available from the student home quick links`);
+        assert.doesNotMatch(main, /href="\/(?:student\/grades|student\/finance|documents|student\/enrollment)"/,
+          'moved student destinations are not duplicated in the dashboard content');
+        for (const href of ['/student/grades', '/student/finance', '/documents', '/student/enrollment']) {
+          assert.match(html, new RegExp(`href="${href.replaceAll('/', '\\/')}`), `${href} is available from the upper-right student dropdown`);
         }
       }
       for (const href of scenario.forbidden) assert.doesNotMatch(html, new RegExp(`href="${href.replace('/', '\\/')}`));
@@ -450,7 +460,7 @@ test('database administrator audit page has its own current navigation destinati
   });
 });
 
-test('student overview stays concise while all destinations remain in sidebar and mobile navigation', async () => {
+test('student overview keeps moved destinations in the upper-right dropdown and account actions in the mobile menu', async () => {
   const ownStudentRecords = {
     student: { student_no: 'S-22', first_name: 'Alex', last_name: 'Kim', status: 'active' },
     enrollments: []
@@ -470,19 +480,25 @@ test('student overview stays concise while all destinations remain in sidebar an
     assert.match(main, /href="\/student\/records">My profile/);
     assert.match(main, /Your current school day at a glance/);
     assert.doesNotMatch(main, /student-shortcuts|Your school pages/);
-    assert.match(main, /class="student-quick-links"[\s\S]*href="\/student\/grades"[\s\S]*href="\/documents"[\s\S]*href="\/student\/finance"/);
+    assert.doesNotMatch(main, /href="\/(?:student\/grades|student\/finance|documents|student\/enrollment)"/);
     assert.doesNotMatch(main, /₱|Approved grades|Enrollment history/);
 
-    const destinations = ['Home', 'Class schedule', 'Grades', 'Fees &amp; payments', 'My records', 'Documents', 'Enrollment progress'];
+    const destinations = ['Home', 'Class schedule', 'My records'];
     assert.deepEqual(navigationLabels(html), destinations);
     const mobileNavigation = html.match(/<details class="mobile-nav">([\s\S]*?)<\/details>/)?.[1];
     assert.ok(mobileNavigation);
     const mobileLabels = [...mobileNavigation.matchAll(/class="mobile-nav__link[^\"]*"[^>]*>([\s\S]*?)<\/a>/g)]
       .map((match) => match[1].replace(/<[^>]+>/g, '').trim());
     assert.deepEqual(mobileLabels, [...destinations, 'Account settings']);
-    for (const href of ['/student/schedule', '/student/grades', '/student/finance', '/student/records', '/documents', '/student/enrollment']) {
-      assert.ok(html.includes(`href="${href}"`), `${href} remains discoverable from the role navigation`);
-    }
+    assert.match(mobileNavigation, /action="\/logout"/, 'sign out stays available in the mobile account actions');
+    assert.match(html, /<details class="student-header-nav">[\s\S]*<summary>Student<\/summary>/);
+    const headerNavigation = html.match(/<details class="student-header-nav">([\s\S]*?)<\/details>/)?.[1];
+    assert.ok(headerNavigation);
+    assert.match(headerNavigation, /href="\/student\/grades"[^>]*>My grades/);
+    assert.match(headerNavigation, /href="\/documents"[^>]*>My documents/);
+    assert.match(headerNavigation, /href="\/student\/finance"[^>]*>Fees &amp; payments/);
+    assert.match(headerNavigation, /href="\/student\/enrollment"[^>]*>Enrollment progress/);
+    for (const href of ['/student/schedule', '/student/records']) assert.ok(html.includes(`href="${href}"`));
   });
 });
 

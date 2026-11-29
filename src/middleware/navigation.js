@@ -46,11 +46,11 @@ const navigationByRole = {
   student: [
     { id: 'home', label: 'Home', href: '/student', group: 'My school' },
     { id: 'schedule', label: 'Class schedule', href: '/student/schedule', group: 'My school' },
-    { id: 'grades', label: 'Grades', href: '/student/grades', group: 'My school' },
-    { id: 'finance', label: 'Fees & payments', href: '/student/finance', group: 'My school' },
+    { id: 'grades', label: 'My grades', href: '/student/grades', group: 'My school', headerMenu: true },
+    { id: 'finance', label: 'Fees & payments', href: '/student/finance', group: 'My school', headerMenu: true },
     { id: 'records', label: 'My records', href: '/student/records', group: 'My school' },
-    { id: 'documents', label: 'Documents', href: '/documents', group: 'My school' },
-    { id: 'enrollment', label: 'Enrollment progress', href: '/student/enrollment', group: 'My school' }
+    { id: 'documents', label: 'My documents', href: '/documents', group: 'My school', headerMenu: true },
+    { id: 'enrollment', label: 'Enrollment progress', href: '/student/enrollment', group: 'My school', headerMenu: true }
   ]
 };
 
@@ -110,9 +110,10 @@ function buildNavigation(role, currentPath = '') {
     id: 'account', label: 'Account settings', href: '/account', group: 'Account',
     current: path === '/account' || path.startsWith('/account/')
   }];
-  const groups = [...new Set(roleItems.map((item) => item.group))].map((label) => ({
+  const groupedItems = roleItems.filter((item) => !item.headerMenu);
+  const groups = [...new Set(groupedItems.map((item) => item.group))].map((label) => ({
     label,
-    items: roleItems.filter((item) => item.group === label)
+    items: groupedItems.filter((item) => item.group === label)
   }));
 
   return { items, groups, currentPage: items.find((item) => item.current)?.id || null };
