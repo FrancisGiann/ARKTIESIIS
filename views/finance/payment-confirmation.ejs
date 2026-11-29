@@ -2,8 +2,11 @@
 <main class="page-shell finance-statement finance-payment-confirmation" id="main-content">
   <% const payment = confirmation.payment; const studentName = [payment.first_name, payment.middle_name, payment.last_name, payment.suffix].filter(Boolean).join(' '); const paymentReversed = payment.is_reversed === true || payment.is_reversed === 1 || payment.is_reversed === '1'; const receiptIssued = payment.receipt_issued === true || payment.receipt_issued === 1 || payment.receipt_issued === '1'; const appliedLabel = kind === 'legacy' ? 'Applied later' : 'Originally applied'; %>
   <header class="statement-heading">
-    <div><p class="eyebrow"><%= kind === 'legacy' ? 'Earlier account payment' : 'Annual account payment' %></p><h1>Payment confirmation</h1>
-      <p><strong><%= studentName %></strong> · Student no. <%= payment.student_no %></p></div>
+    <div class="finance-payment-confirmation__identity">
+      <img src="/images/arktiesiis-school-seal.png" alt="Official school seal">
+      <div><p class="eyebrow">Ark Technological Institute Education System Inc. · Main Branch</p><p class="eyebrow"><%= kind === 'legacy' ? 'Earlier account payment' : 'Annual account payment' %></p><h1>Payment confirmation</h1>
+        <p><strong><%= studentName %></strong> · Student no. <%= payment.student_no %></p></div>
+    </div>
     <div class="statement-actions">
       <button class="button button--primary" type="button" data-print-statement>Print confirmation</button>
       <% if (kind === 'annual' && currentUser.role !== 'student') { %><a class="button button--secondary" href="/finance/students/<%= payment.student_id %>/annual?view=payments#finance-readiness">Check enrollment readiness</a><% } %>

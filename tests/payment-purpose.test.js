@@ -202,6 +202,9 @@ test('printable payment confirmation renders allocation purpose and current bala
     }
   });
   assert.match(html, /Payment total<\/dt><dd>₱5,000\.00/);
+  assert.match(html, /<img src="\/images\/arktiesiis-school-seal\.png" alt="Official school seal">/,
+    'the printable confirmation includes the existing school seal in its own page content');
+  assert.match(html, /finance-payment-confirmation__identity/);
   assert.match(html, /Unused credit currently available<\/dt><dd>₱1,500\.00/);
   assert.match(html, /2026-2027 · Grade 11 · Term 2 · Tuition · Prelim/);
   assert.match(html, /data-label="Originally applied">₱4,000\.00/);

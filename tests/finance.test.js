@@ -203,6 +203,8 @@ test('saved reviews expose an owner discard action for retired legacy drafts', a
     assert.match(html, /Your unfinished reviews/);
     assert.match(html, /Retired legacy account action/);
     assert.match(html, new RegExp(`action="/finance/review-drafts/${draftId}/discard"`));
+    assert.match(html, /data-confirm-title="Discard saved review\?"/);
+    assert.match(html, /data-confirm-message="This removes the unfinished review and its saved values\."/);
     assert.match(html, /Discard retired review/);
     assert.doesNotMatch(html, /Resume review/);
 
@@ -1372,6 +1374,8 @@ test('a pending review stays editable and discardable when current-target valida
     assert.match(html, /Your pending draft and values are retained/);
     assert.match(html, /Edit saved details/);
     assert.match(html, /Discard unfinished review/);
+    assert.match(html, /data-confirm-title="Discard unfinished review\?"/);
+    assert.match(html, /data-confirm-message="This removes the unfinished review and its saved values\."/);
     assert.match(html, /name="item_allocations_0_amount" value="20\.00"/);
     assert.match(html, /<button[^>]*disabled[^>]*>Review complete · Save update<\/button>/);
     assert.doesNotMatch(html, /Service Unavailable/);

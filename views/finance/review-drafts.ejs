@@ -17,7 +17,7 @@
               <% if (draft.amount) { %><span>₱<%= draft.amount.replace(/^₱/, '') %></span><% } %>
               <span>Updated <%= formatFinanceDateTime(draft.updatedAt) %></span></div>
             <% if (isRetiredAction(draft.actionType)) { %>
-              <form method="post" action="/finance/review-drafts/<%= encodeURIComponent(draft.id) %>/discard">
+              <form method="post" action="/finance/review-drafts/<%= encodeURIComponent(draft.id) %>/discard" data-confirm data-confirm-title="Discard saved review?" data-confirm-message="This removes the unfinished review and its saved values." data-confirm-accept-label="Discard review">
                 <input type="hidden" name="_csrf" value="<%= csrfToken %>">
                 <button class="button button--secondary" type="submit">Discard retired review</button>
               </form>
