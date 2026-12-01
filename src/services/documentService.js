@@ -224,6 +224,13 @@ function safeGeminiFieldChecks(documentType, summary) {
       { key: 'good_moral_context', label: 'Good Moral title or statement evidence', value: contextEvidence, status: !available ? 'unavailable' : contextEvidence ? 'identified' : 'not_identified' },
       { key: 'good_moral_layout', label: 'Surrounding certificate context', value: layoutEvidence, status: !available ? 'unavailable' : layoutEvidence ? 'identified' : 'not_identified' }
     );
+  } else if (documentType === 'psa_birth_certificate') {
+    checks.push({
+      key: 'psa_document_context',
+      label: 'PSA birth-registration certificate context',
+      value: '',
+      status: !available ? 'unavailable' : fields.psaDocumentContext === true ? 'identified' : 'not_identified'
+    });
   }
   return checks;
 }
@@ -337,6 +344,7 @@ function automatedCheckOutcome(documentType, resultStatus, summary, formatCheckP
   if (summary.outcome === 'precheck_attention') return 'attention';
   if (summary.fileFormatPassed !== true || !formatCheckPassed) return 'attention';
   if (summary.gemini?.status !== 'extracted') return 'unavailable';
+  if (documentType === 'psa_birth_certificate' && summary.gemini?.fields?.psaDocumentContext !== true) return 'attention';
   const fieldChecks = safeGeminiFieldChecks(documentType, summary);
   if (fieldChecks.some((check) => check.status === 'unavailable')) return 'unavailable';
   return fieldChecks.every((check) => ['matched', 'identified'].includes(check.status)) ? 'pass' : 'attention';
@@ -1362,6 +1370,23 @@ function createDocumentService({
         ? storedAttemptCount
         : validationRow.processor === GEMINI_PRECHECK_PROCESSOR ? 1 : 0;
       const hasFinalDecision = (decisionsResult.recordset || []).some(({ decision_type }) => ['verified', 'rejected'].includes(decision_type));
+      const psaContextNeedsInspection = document.document_type === 'psa_birth_certificate'
+        && storedSummary?.gemini?.status === 'extracted'
+        && storedSummary?.gemini?.fields?.psaDocumentContext !== true;
+      let precheckMessage;
+      if (legacyOcrOnly) {
+        precheckMessage = 'Legacy OCR-only result. Gemini field extraction was not run; inspect the source and record a staff decision.';
+      } else if (psaContextNeedsInspection) {
+        precheckMessage = 'A PSA birth-registration certificate context was not clearly identified. Inspect the source and selected document type before recording a decision.';
+      } else if (document.document_type === 'psa_birth_certificate' && checkOutcome === 'pass') {
+        precheckMessage = 'The visible PSA birth-registration context, linked student-name, and supported file-format checks passed. A registrar or database administrator must inspect the source and make the final decision.';
+      } else if (document.document_type === 'psa_birth_certificate' && outcome === 'precheck_pass') {
+        precheckMessage = 'The stored PSA precheck result does not satisfy the current display checks. Inspect the document type, linked name, and file format before recording a decision.';
+      } else {
+        precheckMessage = PRECHECK_MESSAGES.get(outcome) || (storedSummary?.gemini?.status === 'unavailable'
+          ? 'Gemini field extraction is unavailable. Staff inspection is required.'
+          : 'A processing result is available for staff review.');
+      }
       validation = {
         id: validationRow.id,
         processor: validationRow.processor,
@@ -1384,11 +1409,7 @@ function createDocumentService({
           hasFinalDecision
         }),
         precheckRetriesRemaining: Math.max(0, MAX_GEMINI_PRECHECK_ATTEMPTS - precheckAttemptCount),
-        message: legacyOcrOnly
-          ? 'Legacy OCR-only result. Gemini field extraction was not run; inspect the source and record a staff decision.'
-          : PRECHECK_MESSAGES.get(outcome) || (storedSummary?.gemini?.status === 'unavailable'
-            ? 'Gemini field extraction is unavailable. Staff inspection is required.'
-            : 'A processing result is available for staff review.')
+        message: precheckMessage
       };
     }
     const decisions = (decisionsResult.recordset || []).map(({ verification_checklist_json: checklistJson, ...decision }) => ({

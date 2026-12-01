@@ -61,6 +61,9 @@ function createStudentDocumentPrecheckService({ getPool, sql, secret, maxUploadB
   }
 
   function warningsFor(type, fields, student) {
+    if (type === 'psa_birth_certificate' && fields.psaDocumentContext !== true) {
+      return ['The file did not clearly appear to be a birth certificate. Check that you selected a PSA birth certificate and that the image is readable.'];
+    }
     const warnings = [];
     const name = fields.studentName;
     if (!name) warnings.push('The student name was not clearly identified. Check that the image is readable and shows the correct document.');

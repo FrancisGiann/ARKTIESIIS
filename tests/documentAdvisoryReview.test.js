@@ -101,6 +101,32 @@ test('PSA birth-date extraction and local comparison retain distinct unknown rea
   assert.equal(evaluateBirthDateAdvisory({}, { birth_date: '2008-04-05' }, sessionSecret).extractionStatus, 'not_recorded');
 });
 
+test('PSA precheck requires literal affirmative document context while DOB stays advisory', () => {
+  const withoutContext = evaluateExtractedFields('psa_birth_certificate', {
+    studentName: 'Jamie Garcia', dateOfBirthText: '29 February 2008'
+  }, { ...student, birth_date: '2008-02-29' }, true, sessionSecret);
+  assert.equal(withoutContext.code, 'precheck_attention');
+  assert.equal(withoutContext.requiredFieldsPresent, false);
+  assert.equal(withoutContext.fields.studentName, '');
+  assert.equal(withoutContext.fields.dateOfBirthText, '');
+  assert.equal(withoutContext.fields.psaDocumentContext, false);
+
+  for (const dateOfBirthText of ['', 'March 1, 2008']) {
+    const confirmedContext = evaluateExtractedFields('psa_birth_certificate', {
+      studentName: 'Jamie Garcia', dateOfBirthText, psaDocumentContext: true
+    }, { ...student, birth_date: '2008-02-29' }, true, sessionSecret);
+    assert.equal(confirmedContext.code, 'precheck_pass');
+    assert.equal(confirmedContext.requiredFieldsPresent, true);
+    assert.equal(confirmedContext.advisories.birthDate.comparisonStatus,
+      dateOfBirthText ? 'mismatch' : 'unknown', 'DOB remains an advisory even when absent or mismatched');
+  }
+
+  const nonBoolean = evaluateExtractedFields('psa_birth_certificate', {
+    studentName: 'Jamie Garcia', psaDocumentContext: 'true'
+  }, student, true, sessionSecret);
+  assert.equal(nonBoolean.code, 'precheck_attention');
+});
+
 test('profile fingerprints require a strong caller-provided existing session secret', () => {
   const withoutSecret = evaluateBirthDateAdvisory(
     { dateOfBirthText: 'April 5, 2008' }, { birth_date: '2008-04-05' }

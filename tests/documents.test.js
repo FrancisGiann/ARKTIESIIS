@@ -703,6 +703,7 @@ test('Gemini findings are fetched only for registrar and database administrator 
     resultStatus = 'needs_review',
     outcome = 'precheck_pass',
     documentType = 'good_moral',
+    psaDocumentContext = false,
     originalFilename = 'report.pdf',
     mimeType = 'application/pdf',
     extraCheck = false
@@ -751,7 +752,8 @@ test('Gemini findings are fetched only for registrar and database administrator 
                     studentName: 'Test Student',
                     issuingSchoolName: schoolNameFound ? 'Other Academy' : '',
                     goodMoralContextEvidence: contextEvidenceFound ? 'Good Moral character certificate statement.' : '',
-                    goodMoralLayoutEvidence: layoutEvidenceFound ? 'Certificate title above a statement.' : ''
+                    goodMoralLayoutEvidence: layoutEvidenceFound ? 'Certificate title above a statement.' : '',
+                    ...(psaDocumentContext ? { psaDocumentContext: true } : {})
                   }
                 },
                 advisoryChecks: [
@@ -823,8 +825,29 @@ test('Gemini findings are fetched only for registrar and database administrator 
   assert.equal(emptyOcr.result.validation.automatedCheckOutcome, 'attention');
   const psa = await readAsRole('registrar', { documentType: 'psa_birth_certificate', schoolNameFound: false });
   assert.deepEqual(psa.result.validation.advisoryChecks.map(({ key }) => key), ['linked_student_name']);
-  assert.equal(psa.result.validation.automatedCheckOutcome, 'pass', 'PSA checks do not require school-name text');
-  assert.equal(psa.result.validation.fieldChecks.length, 1, 'PSA field findings contain only the linked name');
+  assert.equal(psa.result.validation.automatedCheckOutcome, 'attention',
+    'historical PSA pass rows without a context result require source inspection');
+  assert.match(psa.result.validation.message, /birth-registration certificate context was not clearly identified/i);
+  assert.deepEqual(psa.result.validation.fieldChecks.map(({ key, status }) => [key, status]), [
+    ['student_name', 'matched'], ['psa_document_context', 'not_identified']
+  ]);
+  assert.doesNotMatch(psa.result.validation.message, /configured name and file-format checks passed/i,
+    'the stored historical pass text must not contradict the projected needs-attention result');
+  const contextConfirmedPsa = await readAsRole('registrar', {
+    documentType: 'psa_birth_certificate', schoolNameFound: false, psaDocumentContext: true
+  });
+  assert.equal(contextConfirmedPsa.result.validation.automatedCheckOutcome, 'pass',
+    'PSA checks require context and matching name but never require a school name');
+  assert.deepEqual(contextConfirmedPsa.result.validation.fieldChecks.map(({ key, status }) => [key, status]), [
+    ['student_name', 'matched'], ['psa_document_context', 'identified']
+  ]);
+  const stalePsaPass = await readAsRole('registrar', {
+    documentType: 'psa_birth_certificate', psaDocumentContext: true,
+    originalFilename: 'birth.exe', mimeType: 'application/octet-stream'
+  });
+  assert.equal(stalePsaPass.result.validation.automatedCheckOutcome, 'attention');
+  assert.doesNotMatch(stalePsaPass.result.validation.message, /checks passed/i,
+    'a stored PSA pass cannot produce a pass message when current format metadata fails');
 
   const reportCard = await readAsRole('registrar', { documentType: 'report_card' });
   assert.equal(reportCard.result.validation.automatedCheckOutcome, 'pass');

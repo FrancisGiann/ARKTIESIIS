@@ -312,7 +312,8 @@ function evaluateExtractedFields(documentType, fields = {}, student = {}, fileFo
   const boundedText = (value, maximum = 240) => typeof value === 'string'
     ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maximum)
     : '';
-  const studentName = boundedText(fields.studentName);
+  const psaDocumentContext = documentType === 'psa_birth_certificate' && fields.psaDocumentContext === true;
+  const studentName = boundedText(documentType === 'psa_birth_certificate' && !psaDocumentContext ? '' : fields.studentName);
   const normalizedFields = { studentName };
   const advisories = {};
   const studentNameMatchesLinkedRecord = studentName
@@ -331,7 +332,9 @@ function evaluateExtractedFields(documentType, fields = {}, student = {}, fileFo
     requiredFieldsPresent = requiredFieldsPresent && Boolean(issuingSchoolName) && evidence.eligible;
     advisories.issuingSchool = evaluateIssuingSchoolAdvisory(normalizedFields, student);
   } else if (documentType === 'psa_birth_certificate') {
-    normalizedFields.dateOfBirthText = boundedText(fields.dateOfBirthText);
+    normalizedFields.psaDocumentContext = psaDocumentContext;
+    normalizedFields.dateOfBirthText = psaDocumentContext ? boundedText(fields.dateOfBirthText) : '';
+    requiredFieldsPresent = requiredFieldsPresent && psaDocumentContext;
     advisories.birthDate = evaluateBirthDateAdvisory(normalizedFields, student, sessionSecret);
   }
 

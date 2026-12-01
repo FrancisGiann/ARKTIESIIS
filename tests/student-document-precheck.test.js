@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createStudentDocumentPrecheckService } = require('../src/services/studentDocumentPrecheckService');
+const { boundedFields } = require('../src/services/studentEarlyEvidence');
 
 const sql = { Int: 'INT', BigInt: 'BIGINT', MAX: 'MAX', Char: () => 'CHAR', NVarChar: () => 'VARCHAR' };
 const pdf = (content = 'one') => {
@@ -70,6 +71,29 @@ test('unchanged server-side extraction is reused without reserving another provi
   assert.equal(result.status, 'checked');
   assert.equal(reusable.calls(), 0);
   assert.match(reusable.service.evidenceIdFor(result.token, 11, 'report_card', null, pdf()), /^[a-f0-9-]{36}$/);
+});
+
+test('reused PSA evidence preserves the context boolean and warns safely when type is unclear', async () => {
+  const reusable = setup({ model: 'gemini-synthetic-model',
+    findReusable: async () => ({ id: '32131649-0d53-4bd4-80bb-581369893734', fields: {
+      studentName: 'Alex Reyes', dateOfBirthText: '', psaDocumentContext: false
+    } }),
+    reserveCheck: async () => assert.fail('reusable PSA evidence should not burn quota') });
+  const result = await reusable.service.check(11, 'psa_birth_certificate', null, pdf());
+  assert.equal(result.status, 'checked');
+  assert.equal(reusable.calls(), 0);
+  assert.match(result.warnings.join(' '), /birth certificate|PSA/i);
+  assert.doesNotMatch(result.warnings.join(' '), /Alex|Reyes|2008/);
+
+  assert.deepEqual(boundedFields('psa_birth_certificate', {
+    studentName: 'Alex Reyes', dateOfBirthText: 'April 5, 2008', psaDocumentContext: true
+  }), { studentName: 'Alex Reyes', dateOfBirthText: 'April 5, 2008', psaDocumentContext: true });
+  assert.deepEqual(boundedFields('psa_birth_certificate', {
+    studentName: 'Alex Reyes', dateOfBirthText: 'April 5, 2008', psaDocumentContext: false
+  }), { studentName: '', dateOfBirthText: '', psaDocumentContext: false });
+  assert.equal(typeof boundedFields('psa_birth_certificate', { psaDocumentContext: true }).psaDocumentContext, 'boolean');
+  assert.equal(boundedFields('psa_birth_certificate', { psaDocumentContext: 'true' }).psaDocumentContext, false,
+    'invalid context types are not reinterpreted as affirmative evidence');
 });
 
 test('correction bonus is requested only for a server-confirmed correction revision', async () => {

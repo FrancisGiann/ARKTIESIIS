@@ -101,6 +101,30 @@ test('valid server-held extraction skips the second provider call and records it
   } finally { await fs.rm(storageDirectory, { recursive: true, force: true }); }
 });
 
+test('PSA early evidence preserves the typed context result through the worker', async () => {
+  const storageDirectory = await temporaryStorage();
+  const harness = makeHarness({ documentType: 'psa_birth_certificate', originalFilename: 'birth.pdf' });
+  await fs.writeFile(path.join(storageDirectory, STORED_PDF), Buffer.from('%PDF-1.7\nsynthetic PSA'));
+  const evidenceId = '32131649-0d53-4bd4-80bb-581369893735';
+  const pool = { request() { return { input() { return this; }, async query() {
+    return { recordset: [{ id: evidenceId, fields_json: JSON.stringify({
+      studentName: 'Jamie Garcia', dateOfBirthText: 'March 1, 2008', psaDocumentContext: true
+    }) }] };
+  } }; } };
+  try {
+    const service = createService(harness, storageDirectory, async () => {
+      assert.fail('reusable PSA evidence should avoid a second provider call');
+    }, { getPool: async () => pool, earlyPrecheckEnabled: true });
+    const result = await service.processPendingDocument(84);
+    const summary = JSON.parse(harness.state.validations[0].validationJson);
+    assert.equal(result.code, 'precheck_pass');
+    assert.equal(summary.extractionSource, 'student_early_evidence');
+    assert.equal(summary.gemini.fields.psaDocumentContext, true);
+    assert.equal(summary.gemini.advisories.birthDate.comparisonStatus, 'mismatch',
+      'a DOB mismatch remains advisory when the PSA context and linked name pass');
+  } finally { await fs.rm(storageDirectory, { recursive: true, force: true }); }
+});
+
 test('missing or stale early evidence falls back to the ordinary worker scan', async () => {
   const storageDirectory = await temporaryStorage();
   const harness = makeHarness();
@@ -196,7 +220,7 @@ test('Good Moral name and school alone never produce a precheck pass', async () 
   }
 });
 
-test('PSA DOB is compared locally as an advisory and profile values never enter the Gemini request', async () => {
+test('PSA context and linked name determine precheck eligibility while DOB remains advisory', async () => {
   const storageDirectory = await temporaryStorage();
   try {
     for (const item of [
@@ -210,7 +234,9 @@ test('PSA DOB is compared locally as an advisory and profile values never enter 
       const service = createService(harness, storageDirectory, async (input) => {
         request = input;
         assert.deepEqual(Object.keys(input).sort(), ['buffer', 'documentType', 'mimeType', 'signal']);
-        return { status: 'extracted', code: 'extracted', fields: { studentName: 'Jamie Garcia', dateOfBirthText: item.visible } };
+        return { status: 'extracted', code: 'extracted', fields: {
+          studentName: 'Jamie Garcia', dateOfBirthText: item.visible, psaDocumentContext: true
+        } };
       });
       const result = await service.processPendingDocument(84);
       const saved = harness.state.validations[0];
@@ -219,6 +245,7 @@ test('PSA DOB is compared locally as an advisory and profile values never enter 
       assert.equal(result.status, 'needs_review');
       assert.equal(harness.state.document.status, 'needs_review');
       assert.equal(summary.gemini.advisories.birthDate.comparisonStatus, item.comparison);
+      assert.equal(summary.gemini.fields.psaDocumentContext, true);
       assert.equal(summary.gemini.fields.dateOfBirthText, item.visible);
       assert.equal(request.buffer.length > 0, true);
       assert.equal(saved.validationJson.includes(item.birthDate), false, 'the linked DOB itself is never stored in the advisory');
@@ -226,6 +253,27 @@ test('PSA DOB is compared locally as an advisory and profile values never enter 
   } finally {
     await fs.rm(storageDirectory, { recursive: true, force: true });
   }
+});
+
+test('PSA without affirmative birth-registration context needs attention and does not retain extracted PII', async () => {
+  const storageDirectory = await temporaryStorage();
+  const harness = makeHarness({ documentType: 'psa_birth_certificate', originalFilename: 'birth.pdf' });
+  await fs.writeFile(path.join(storageDirectory, STORED_PDF), Buffer.from('%PDF-1.7\nsynthetic school report'));
+  try {
+    const service = createService(harness, storageDirectory, async () => ({
+      status: 'extracted', code: 'extracted', fields: {
+        studentName: 'Jamie Garcia', dateOfBirthText: 'March 1, 2008', psaDocumentContext: false
+      }
+    }));
+    const result = await service.processPendingDocument(84);
+    const summary = JSON.parse(harness.state.validations[0].validationJson);
+    assert.equal(result.code, 'precheck_attention');
+    assert.equal(result.status, 'needs_review', 'the student can still submit for staff review');
+    assert.equal(summary.gemini.fields.psaDocumentContext, false);
+    assert.equal(summary.gemini.fields.studentName, '');
+    assert.equal(summary.gemini.fields.dateOfBirthText, '');
+    assert.equal(summary.gemini.requiredFieldsPresent, false);
+  } finally { await fs.rm(storageDirectory, { recursive: true, force: true }); }
 });
 
 test('Good Moral school mismatch stays an advisory and records selected intake provenance', async () => {

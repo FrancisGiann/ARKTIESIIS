@@ -4,7 +4,7 @@ const { extractionContractFingerprint } = require('./geminiFieldExtractionServic
 const EVIDENCE_LIFE_MS = 30 * 60 * 1000;
 const FIELD_NAMES = Object.freeze({
   good_moral: ['studentName', 'issuingSchoolName', 'goodMoralContextEvidence', 'goodMoralLayoutEvidence'],
-  psa_birth_certificate: ['studentName', 'dateOfBirthText'],
+  psa_birth_certificate: ['studentName', 'dateOfBirthText', 'psaDocumentContext'],
   report_card: ['studentName']
 });
 
@@ -13,8 +13,15 @@ function boundedFields(type, fields) {
   const result = {};
   for (const name of FIELD_NAMES[type]) {
     const value = fields[name];
-    result[name] = typeof value === 'string'
-      ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240) : '';
+    result[name] = type === 'psa_birth_certificate' && name === 'psaDocumentContext'
+      ? value === true
+      : typeof value === 'string'
+        ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240)
+        : '';
+  }
+  if (type === 'psa_birth_certificate' && result.psaDocumentContext !== true) {
+    result.studentName = '';
+    result.dateOfBirthText = '';
   }
   return result;
 }

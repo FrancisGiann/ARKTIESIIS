@@ -420,13 +420,20 @@ function createDocumentProcessingService({
       const code = !fileFormatPassed
         ? 'invalid_file_format'
         : gemini.status !== 'extracted' ? 'gemini_unavailable' : gemini.code;
-      const message = !fileFormatPassed
-        ? 'The stored file does not match its declared PDF, JPEG, or PNG format. Staff review is required.'
-        : gemini.status !== 'extracted'
-          ? 'Gemini field extraction is unavailable. No automated precheck pass was recorded; staff source inspection is required.'
-          : gemini.code === 'precheck_pass'
-            ? 'The linked student-name and supported file-format checks passed. A registrar or database administrator must inspect the source and make the final decision.'
-            : 'The extracted student name or supported file-format check needs source inspection.';
+      let message;
+      if (!fileFormatPassed) {
+        message = 'The stored file does not match its declared PDF, JPEG, or PNG format. Staff review is required.';
+      } else if (gemini.status !== 'extracted') {
+        message = 'Gemini field extraction is unavailable. No automated precheck pass was recorded; staff source inspection is required.';
+      } else if (document.document_type === 'psa_birth_certificate' && gemini.fields?.psaDocumentContext !== true) {
+        message = 'A PSA birth-registration certificate context was not clearly identified. Inspect the source and selected document type before recording a decision.';
+      } else if (gemini.code === 'precheck_pass' && document.document_type === 'psa_birth_certificate') {
+        message = 'The visible PSA birth-registration context, linked student-name, and supported file-format checks passed. A registrar or database administrator must inspect the source and make the final decision.';
+      } else if (gemini.code === 'precheck_pass') {
+        message = 'The linked student-name and supported file-format checks passed. A registrar or database administrator must inspect the source and make the final decision.';
+      } else {
+        message = 'The extracted student name or supported file-format check needs source inspection.';
+      }
       outcome = {
         documentStatus: 'needs_review',
         resultStatus: 'needs_review',
