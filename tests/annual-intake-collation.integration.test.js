@@ -166,6 +166,15 @@ test('annual intake works across mixed school-year collations and retries idempo
       sectionIds.push(Number(section.insertId));
     }
 
+    const readyApplicantDetails = {
+      sex: 'Female', profilePhone: '09171234567', birthplace: 'Lucena City', facebookName: 'Synthetic Learner',
+      addressMode: 'replace', addressBlockLotStreetPurok: 'Block 2, Purok 1', addressBarangay: 'Ibabang Iyam',
+      addressCity: 'Lucena', addressProvince: 'Quezon', addressZip: '0123',
+      emergencyContactPerson: 'Mae Learner', emergencyContactRelationship: 'Mother', emergencyContactPhone: '09181234567',
+      emergencyContactSameAsStudent: '1', motherName: 'Ana Learner', motherPhone: '09170000001',
+      fatherName: 'Ben Learner', fatherPhone: '09170000002'
+    };
+
     await assert.rejects(rawPool.execute(`SELECT configured.school_year FROM school_year_term_order AS configured
       INNER JOIN academic_terms AS term ON configured.academic_term_id = term.id
       WHERE configured.school_year = term.school_year AND configured.school_year = ?`, [schoolYear]),
@@ -186,6 +195,7 @@ test('annual intake works across mixed school-year collations and retries idempo
       studentContactNumber: newStudentInput.phone,
       preferredTrack: 'Academic Track', preferredCluster: 'ASSH (Arts, Social Science, and Humanities)',
       targetGradeLevel: 'Grade 11', priorGradeLevel: 'Grade 10', priorSchool: 'Synthetic Secondary School',
+      ...readyApplicantDetails,
       studentSignaturePresent: '1', studentSignedDate: '2026-10-01',
       receipt_report_card_photocopy: '1', receipt_report_card_photocopy_pieces: '1',
       status: 'ready_for_registrar'
@@ -229,6 +239,7 @@ test('annual intake works across mixed school-year collations and retries idempo
       email: existingStudentEmail, studentContactNumber: '09171234567',
       preferredTrack: 'Academic Track', preferredCluster: 'ASSH (Arts, Social Science, and Humanities)',
       targetGradeLevel: 'Grade 11', priorGradeLevel: 'Grade 10', priorSchool: 'Synthetic Secondary School',
+      ...readyApplicantDetails,
       studentSignaturePresent: '1', studentSignedDate: '2026-10-01',
       receipt_report_card_photocopy: '1', receipt_report_card_photocopy_pieces: '1',
       status: 'ready_for_registrar'

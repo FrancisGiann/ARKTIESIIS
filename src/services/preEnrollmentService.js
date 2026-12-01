@@ -114,6 +114,21 @@ function printable(value, label, maxLength, { required = false } = {}) {
   return result || null;
 }
 
+function normalizeAddressComponents(input, prefix) {
+  try {
+    return normalizeStructuredAddress(input, prefix);
+  } catch (error) {
+    if (error instanceof StudentAddressError) {
+      const fields = ADDRESS_DEFINITIONS[prefix];
+      const matchingField = error.message.startsWith('ZIP code')
+        ? fields.find(([inputName]) => inputName.endsWith('Zip'))?.[0]
+        : fields.find(([, , label]) => error.message.toLowerCase().startsWith(label.toLowerCase()))?.[0];
+      throw new PreEnrollmentError(error.message, 400, matchingField || fields[0]?.[0]);
+    }
+    throw error;
+  }
+}
+
 function hasMeaningfulDraftContent(record, receipts) {
   return APPLICANT_CONTENT_FIELDS.some((field) => Boolean(record[field]))
     || receipts.some((receipt) => receipt.originalReceived || receipt.photocopyReceived);
@@ -149,12 +164,15 @@ function normalizeEmail(value) {
   return email;
 }
 
-function normalizeProfileAddress(result, input, prefix, current) {
+function normalizeProfileAddress(result, input, prefix, current, readySubmission = false) {
   const modeKey = `${prefix}Mode`;
   const mode = input[modeKey] || (current ? 'preserve' : 'replace');
   if (!['preserve', 'replace'].includes(mode)) throw new PreEnrollmentError('Choose whether to keep or replace the saved address.', 400, modeKey);
   const fields = ADDRESS_DEFINITIONS[prefix];
   if (mode === 'preserve') {
+    if (!current && readySubmission) {
+      throw new PreEnrollmentError('There is no saved address to keep; enter all address components before submitting as Ready.', 400, modeKey);
+    }
     const source = current || input;
     const legacyKey = prefix === 'address' ? 'address' : 'emergency_contact_address';
     const legacyAddress = source[legacyKey] ?? source[prefix];
@@ -163,19 +181,12 @@ function normalizeProfileAddress(result, input, prefix, current) {
       throw new PreEnrollmentError('Address must be 500 printable characters or fewer.', 400, modeKey);
     } else result[prefix] = legacyAddress;
     for (const [inputName, column] of fields) result[inputName] = withField(inputName, () => printable(source[column] ?? source[inputName], 'Address component', inputName.endsWith('Zip') ? 4 : inputName.endsWith('StreetPurok') ? 200 : 100));
+    if (readySubmission) normalizeAddressComponents(result, prefix);
     return;
   }
-  try {
-    const normalized = normalizeStructuredAddress(input, prefix);
-    result[prefix] = normalized.formatted;
-    for (const [inputName, column] of fields) result[inputName] = normalized[column];
-  } catch (error) {
-    if (error instanceof StudentAddressError) {
-      const matchingField = fields.find(([, , label]) => error.message.toLowerCase().startsWith(label.toLowerCase()))?.[0];
-      throw new PreEnrollmentError(error.message, 400, matchingField || fields[0]?.[0] || modeKey);
-    }
-    throw error;
-  }
+  const normalized = normalizeAddressComponents(input, prefix);
+  result[prefix] = normalized.formatted;
+  for (const [inputName, column] of fields) result[inputName] = normalized[column];
 }
 
 function normalizeReceiptFlag(value, label, field = null) {
@@ -218,6 +229,7 @@ function manilaDate(now = new Date()) {
 
 function normalizeRecord(input = {}, { actorName = '', current = null, currentReceipts = [] } = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new PreEnrollmentError('Enter valid paper form details.');
+  const readySubmission = input.status === 'ready_for_registrar';
   const sameAddress = withField('emergencyContactSameAsStudent', () => normalizeSameAddressFlag(input.emergencyContactSameAsStudent));
   const normalizedInput = sameAddress ? {
     ...input,
@@ -264,7 +276,7 @@ function normalizeRecord(input = {}, { actorName = '', current = null, currentRe
   if (!['new', 'continuing', 'readmission'].includes(result.applicantKind)) throw new PreEnrollmentError('Choose New, Continuing, or Returning after a break.', 400, 'applicantKind');
   const sex = withField('sex', () => printable(input.sex ?? '', 'Sex', 20));
   if (!sex) result.sex = null;
-  else if (current && input.sex === current.sex) result.sex = current.sex;
+  else if (current && input.sex === current.sex && !readySubmission) result.sex = current.sex;
   else result.sex = SEX_VALUES.find((value) => value.toLowerCase() === sex.toLowerCase()) || null;
   if (sex && !result.sex) throw new PreEnrollmentError('Choose Male or Female for sex.', 400, 'sex');
   result.birthDate = withField('birthDate', () => normalizeDate(input.birthDate, 'Birth date'));
@@ -275,7 +287,7 @@ function normalizeRecord(input = {}, { actorName = '', current = null, currentRe
     input.emergencyContactRelationship ?? '', 'Emergency contact relationship', 80
   ));
   if (!emergencyRelationship) result.emergencyContactRelationship = null;
-  else if (current && input.emergencyContactRelationship === current.emergency_contact_relationship) {
+  else if (current && input.emergencyContactRelationship === current.emergency_contact_relationship && !readySubmission) {
     result.emergencyContactRelationship = current.emergency_contact_relationship;
   } else {
     result.emergencyContactRelationship = EMERGENCY_RELATIONSHIPS.find(
@@ -287,8 +299,8 @@ function normalizeRecord(input = {}, { actorName = '', current = null, currentRe
   }
   result.motherName = withField('motherName', () => validateName(input.motherName, 'Mother name', { maxLength: 160 }));
   result.fatherName = withField('fatherName', () => validateName(input.fatherName, 'Father name', { maxLength: 160 }));
-  withField('addressBlockLotStreetPurok', () => normalizeProfileAddress(result, input, 'address', current));
-  withField('emergencyContactAddressBlockLotStreetPurok', () => normalizeProfileAddress(result, normalizedInput, 'emergencyContactAddress', current));
+  withField('addressBlockLotStreetPurok', () => normalizeProfileAddress(result, input, 'address', current, readySubmission));
+  withField('emergencyContactAddressBlockLotStreetPurok', () => normalizeProfileAddress(result, normalizedInput, 'emergencyContactAddress', current, readySubmission));
   if (sameAddress) copyStudentAddressToEmergency(result);
   if (result.lrn && !/^\d{1,12}$/.test(result.lrn)) throw new PreEnrollmentError('LRN must contain digits only and be no longer than 12 digits.', 400, 'lrn');
   if (result.preferredTrack && !isCanonicalTrack(result.preferredTrack)) throw new PreEnrollmentError('Choose a listed preferred track.', 400, 'preferredTrack');
@@ -393,6 +405,25 @@ function normalizeRecord(input = {}, { actorName = '', current = null, currentRe
   requireReadyField(Boolean(result.targetGradeLevel), 'targetGradeLevel', 'target grade level');
   requireReadyField(Boolean(result.priorGradeLevel), 'priorGradeLevel', 'last grade level');
   requireReadyField(Boolean(result.priorSchool), 'priorSchool', 'school attended');
+  requireReadyField(SEX_VALUES.includes(result.sex), 'sex', 'sex (Male or Female)');
+  requireReadyField(Boolean(result.profilePhone), 'profilePhone', 'phone');
+  requireReadyField(Boolean(result.birthplace), 'birthplace', 'birthplace');
+  requireReadyField(Boolean(result.facebookName), 'facebookName', 'Facebook name');
+  for (const [field, , label] of ADDRESS_DEFINITIONS.address) {
+    requireReadyField(Boolean(result[field]), field, `student address ${label.toLowerCase()}`);
+  }
+  requireReadyField(Boolean(result.emergencyContactPerson), 'emergencyContactPerson', 'emergency contact person');
+  requireReadyField(EMERGENCY_RELATIONSHIPS.includes(result.emergencyContactRelationship), 'emergencyContactRelationship', 'listed emergency contact relationship');
+  requireReadyField(Boolean(result.emergencyContactPhone), 'emergencyContactPhone', 'emergency contact phone');
+  requireReadyField(Boolean(result.motherName), 'motherName', 'mother’s name');
+  requireReadyField(Boolean(result.motherPhone), 'motherPhone', 'mother’s phone');
+  requireReadyField(Boolean(result.fatherName), 'fatherName', 'father’s name');
+  requireReadyField(Boolean(result.fatherPhone), 'fatherPhone', 'father’s phone');
+  if (!sameAddress) {
+    for (const [field, , label] of ADDRESS_DEFINITIONS.emergencyContactAddress) {
+      requireReadyField(Boolean(result[field]), field, `emergency contact address ${label.replace(/^Emergency contact /i, '').toLowerCase()}`);
+    }
+  }
   requireReadyField(Boolean(result.studentSignaturePresent), 'studentSignaturePresent', 'student signature');
   requireReadyField(Boolean(result.studentSignedDate), 'studentSignedDate', 'student signature date');
   if (result.status === 'ready_for_registrar' && missing.length) {

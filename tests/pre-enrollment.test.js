@@ -23,6 +23,14 @@ function readyInput(overrides = {}) {
     schoolYear: '2027-2028', firstName: 'Ari', middleName: 'Mae', lastName: 'Santos', suffix: '', lrn: '012345678901',
     email: 'ari.santos@example.test', birthDate: '2010-05-14',
     studentContactNumber: '09171234567', voucherTypeText: 'ESC', voucherCategoryText: 'CATEGORY A',
+    sex: 'Female', profilePhone: '09171234567', birthplace: 'Lucena City', facebookName: 'Ari Santos',
+    addressMode: 'replace', addressBlockLotStreetPurok: 'Block 2, Purok 1', addressBarangay: 'Ibabang Iyam',
+    addressCity: 'Lucena', addressProvince: 'Quezon', addressZip: '0123',
+    emergencyContactPerson: 'Mae Santos', emergencyContactRelationship: 'Mother', emergencyContactPhone: '09181234567',
+    emergencyContactAddressMode: 'replace', emergencyContactAddressBlockLotStreetPurok: 'Purok 3',
+    emergencyContactAddressBarangay: 'Gulang-gulang', emergencyContactAddressCity: 'Lucena',
+    emergencyContactAddressProvince: 'Quezon', emergencyContactAddressZip: '4301',
+    motherName: 'Ana Santos', motherPhone: '09170000001', fatherName: 'Ben Santos', fatherPhone: '09170000002',
     preferredTrack: 'Academic Track', preferredCluster: 'ASSH (Arts, Social Science, and Humanities)',
     targetGradeLevel: 'Grade 11', priorGradeLevel: 'Grade 10', priorSchool: 'Lucena High School',
     studentSignaturePresent: '1', studentSignedDate: '2026-10-01', status: 'ready_for_registrar', ...overrides
@@ -110,6 +118,63 @@ test('drafts defer completion but validate every supplied field and Ready errors
     assert.deepEqual(error.fields, ['firstName', 'email']);
     return /Complete the paper form/.test(error.message);
   });
+});
+
+test('Ready requires every applicant profile and address component while Drafts retain legacy omissions', () => {
+  const requiredProfileFields = [
+    'sex', 'profilePhone', 'birthplace', 'facebookName',
+    'addressBlockLotStreetPurok', 'addressBarangay', 'addressCity', 'addressProvince', 'addressZip',
+    'emergencyContactPerson', 'emergencyContactRelationship', 'emergencyContactPhone',
+    'motherName', 'motherPhone', 'fatherName', 'fatherPhone',
+    'emergencyContactAddressBlockLotStreetPurok', 'emergencyContactAddressBarangay',
+    'emergencyContactAddressCity', 'emergencyContactAddressProvince', 'emergencyContactAddressZip'
+  ];
+  for (const field of requiredProfileFields) {
+    assert.throws(() => normalizeRecord(readyInput({ [field]: '' })), (error) => {
+      assert.ok(error.fields.includes(field), `${field} appears in the Ready error field list`);
+      return /Complete the paper form/.test(error.message);
+    }, `Ready rejects a blank ${field}`);
+  }
+  const copiedAddress = normalizeRecord(readyInput({ emergencyContactSameAsStudent: '1' }));
+  assert.equal(copiedAddress.emergencyContactAddress, copiedAddress.address);
+  assert.equal(copiedAddress.emergencyContactAddressZip, copiedAddress.addressZip);
+  assert.throws(() => normalizeRecord(readyInput({ addressZip: '', emergencyContactSameAsStudent: '1' })), (error) => {
+    assert.ok(error.fields.includes('addressZip'));
+    assert.ok(!error.fields.some((field) => field.startsWith('emergencyContactAddress')),
+      'copied-address errors link only to the visible student-address controls');
+    return /Complete the paper form/.test(error.message);
+  });
+
+  const legacyDraft = normalizeRecord({ schoolYear: '2027-2028', status: 'draft', firstName: 'Ari',
+    addressMode: 'preserve', address: 'Legacy free-text address', sex: 'Other', emergencyContactRelationship: 'Guardian 2' }, {
+    current: { address: 'Legacy free-text address', sex: 'Other', emergency_contact_relationship: 'Guardian 2' }
+  });
+  assert.equal(legacyDraft.address, 'Legacy free-text address');
+  assert.equal(legacyDraft.sex, 'Other');
+  assert.equal(legacyDraft.emergencyContactRelationship, 'Guardian 2');
+
+  const current = {
+    address: 'Saved structured student address', address_block_lot_street_purok: 'Block 2',
+    address_barangay: 'Ibabang Iyam', address_city: 'Lucena', address_province: 'Quezon', address_zip: '0123',
+    emergency_contact_address: 'Saved structured emergency address', emergency_contact_address_block_lot_street_purok: 'Purok 3',
+    emergency_contact_address_barangay: 'Gulang-gulang', emergency_contact_address_city: 'Lucena',
+    emergency_contact_address_province: 'Quezon', emergency_contact_address_zip: '4301'
+  };
+  const kept = normalizeRecord(readyInput({ addressMode: 'preserve', emergencyContactAddressMode: 'preserve' }), { current });
+  assert.equal(kept.address, current.address, 'complete saved structured addresses satisfy Ready in keep mode');
+  assert.equal(kept.emergencyContactAddress, current.emergency_contact_address);
+  assert.throws(() => normalizeRecord(readyInput({ addressMode: 'replace', emergencyContactAddressMode: 'preserve' }), {
+    current: { ...current, emergency_contact_address_city: '123', emergency_contact_address_zip: '12' }
+  }), (error) => {
+    assert.equal(error.field, 'emergencyContactAddressCity');
+    return /must include at least one letter/.test(error.message);
+  }, 'a kept emergency address validates its resolved components and reports its actual field');
+  assert.throws(() => normalizeRecord(readyInput({ addressMode: 'replace', emergencyContactAddressMode: 'preserve' }), {
+    current: { ...current, emergency_contact_address_zip: '12' }
+  }), (error) => {
+    assert.equal(error.field, 'emergencyContactAddressZip');
+    return /exactly four digits/.test(error.message);
+  }, 'the generic ZIP error maps to the emergency ZIP control');
 });
 
 test('an empty or whitespace-only Draft is rejected while applicant details and explicit paper receipts qualify', () => {
@@ -452,20 +517,33 @@ test('pre-enrollment person fields reject numeric garbage and accept legitimate 
     ['facebookName', '009988']
   ]) assert.throws(() => normalizeRecord(readyInput({ [field]: value })), /letter/);
   assert.throws(() => normalizeRecord(readyInput({ emergencyContactRelationship: 'Guardian 2' })), /listed emergency contact relationship/);
-  assert.equal(normalizeRecord(readyInput({ motherName: '', fatherName: '', facebookName: '', emergencyContactPerson: '', emergencyContactRelationship: '' })).motherName, null);
+  const incompleteDraft = normalizeRecord(readyInput({ status: 'draft', motherName: '', fatherName: '', facebookName: '',
+    emergencyContactPerson: '', emergencyContactRelationship: '' }));
+  assert.equal(incompleteDraft.motherName, null, 'Drafts may leave applicant profile fields blank');
+  assert.throws(() => normalizeRecord(readyInput({ motherName: '', fatherName: '', facebookName: '',
+    emergencyContactPerson: '', emergencyContactRelationship: '' })), (error) => {
+    for (const field of ['motherName', 'fatherName', 'facebookName', 'emergencyContactPerson', 'emergencyContactRelationship']) {
+      assert.ok(error.fields.includes(field), `${field} is linked as a missing Ready field`);
+    }
+    return /Complete the paper form/.test(error.message);
+  });
 });
 
 test('pre-enrollment sex and relationship choices validate new input and preserve unchanged legacy values', () => {
   assert.deepEqual(SEX_VALUES, ['Male', 'Female']);
   assert.deepEqual(EMERGENCY_RELATIONSHIPS, ['Mother', 'Father', 'Legal guardian', 'Grandparent', 'Sibling', 'Aunt', 'Uncle', 'Other']);
   assert.equal(normalizeRecord(readyInput({ sex: 'female', emergencyContactRelationship: 'mother' })).sex, 'Female');
-  assert.equal(normalizeRecord(readyInput({ sex: '', emergencyContactRelationship: '' })).emergencyContactRelationship, null);
+  assert.equal(normalizeRecord(readyInput({ status: 'draft', sex: '', emergencyContactRelationship: '' })).emergencyContactRelationship, null);
   assert.throws(() => normalizeRecord(readyInput({ sex: 'Other' })), /Choose Male or Female for sex/);
 
   const current = { sex: 'Other', emergency_contact_relationship: 'Guardian 2' };
-  const unchanged = normalizeRecord(readyInput({ sex: 'Other', emergencyContactRelationship: 'Guardian 2' }), { current });
+  const unchanged = normalizeRecord(readyInput({ status: 'draft', sex: 'Other', emergencyContactRelationship: 'Guardian 2' }), { current });
   assert.equal(unchanged.sex, 'Other');
   assert.equal(unchanged.emergencyContactRelationship, 'Guardian 2');
+  assert.throws(() => normalizeRecord(readyInput({ sex: 'Other', emergencyContactRelationship: 'Guardian 2' }), { current }), (error) => {
+    assert.ok(['sex', 'emergencyContactRelationship'].includes(error.field));
+    return /Choose Male or Female|listed emergency contact relationship/.test(error.message);
+  }, 'Ready corrections require legal current values even when an older value is unchanged');
   const edited = normalizeRecord(readyInput({ sex: 'Male', emergencyContactRelationship: 'Other' }), { current });
   assert.equal(edited.sex, 'Male');
   assert.equal(edited.emergencyContactRelationship, 'Other');
@@ -598,12 +676,14 @@ test('same-address flag copies normalized student address and ignores malformed 
   }));
   assert.deepEqual(copied, manualCopy, 'equivalent copy and manual submissions normalize to one canonical record');
 
-  const blank = normalizeRecord(readyInput({ emergencyContactSameAsStudent: 'on' }));
-  assert.equal(blank.emergencyContactAddress, null);
-  assert.equal(blank.emergencyContactAddressZip, null);
-  assert.equal(normalizeRecord(readyInput({ emergencyContactSameAsStudent: '0',
-    emergencyContactAddressMode: 'replace', emergencyContactAddressBlockLotStreetPurok: 'Separate location' })).emergencyContactAddress,
-  'Separate location', 'an unchecked form keeps the independent emergency address');
+  const copiedFromStudent = normalizeRecord(readyInput({ emergencyContactSameAsStudent: 'on' }));
+  assert.equal(copiedFromStudent.emergencyContactAddress, copiedFromStudent.address);
+  assert.equal(copiedFromStudent.emergencyContactAddressZip, copiedFromStudent.addressZip);
+  const separateDraft = normalizeRecord(readyInput({ status: 'draft', emergencyContactSameAsStudent: '0',
+    emergencyContactAddressMode: 'replace', emergencyContactAddressBlockLotStreetPurok: 'Separate location',
+    emergencyContactAddressBarangay: '', emergencyContactAddressCity: '', emergencyContactAddressProvince: '',
+    emergencyContactAddressZip: '' }));
+  assert.equal(separateDraft.emergencyContactAddress, 'Separate location', 'a Draft keeps its independent partial emergency address');
   for (const malformed of [['1'], 'yes', 2]) {
     assert.throws(() => normalizeRecord(readyInput({ emergencyContactSameAsStudent: malformed })), /same address as the student/);
   }
@@ -615,7 +695,7 @@ test('same-address flag resolves saved keep and submitted replace student addres
     address_barangay: null, address_city: null, address_province: null, address_zip: null,
     emergency_contact_address: 'Separate emergency legacy', emergency_contact_address_zip: '4301'
   };
-  const preserved = normalizeRecord(readyInput({
+  const preserved = normalizeRecord(readyInput({ status: 'draft',
     addressMode: 'preserve', address: 'spoofed posted legacy', addressBlockLotStreetPurok: 'ignored component',
     emergencyContactSameAsStudent: 'true', emergencyContactAddressMode: 'replace', emergencyContactAddressZip: 'bad'
   }), { current: legacyCurrent });
@@ -623,6 +703,18 @@ test('same-address flag resolves saved keep and submitted replace student addres
   assert.equal(preserved.emergencyContactAddress, '  Legacy address, exactly as saved  ');
   assert.equal(preserved.emergencyContactAddressBlockLotStreetPurok, null);
   assert.equal(preserved.emergencyContactAddressZip, null);
+  assert.throws(() => normalizeRecord(readyInput({
+    addressMode: 'preserve', address: 'spoofed posted legacy', emergencyContactSameAsStudent: 'true'
+  }), { current: legacyCurrent }), (error) => {
+    assert.ok(error.fields.includes('addressBlockLotStreetPurok'));
+    assert.ok(error.fields.includes('addressZip'));
+    assert.ok(!error.fields.includes('emergencyContactAddressZip'), 'copied-address failures point to visible student controls');
+    return /Complete the paper form/.test(error.message);
+  });
+  assert.throws(() => normalizeRecord(readyInput({ addressMode: 'preserve', address: 'forged text' })), (error) => {
+    assert.equal(error.field, 'addressMode');
+    return /There is no saved address to keep/.test(error.message);
+  }, 'a Ready create cannot treat client-supplied legacy text as a saved address');
 
   const replaced = normalizeRecord(readyInput({
     addressMode: 'replace', addressBlockLotStreetPurok: 'Block 9', addressBarangay: 'Gulang-gulang',
@@ -1053,19 +1145,20 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
     assert.match(newFormHtml, /src="\/js\/paper-program-fields\.js" defer/);
     assert.match(newFormHtml, /Three long brown envelopes received/);
     assert.match(newFormHtml, /<label for="pre-email">Email<\/label>/);
-    assert.match(newFormHtml, /<label for="pre-sex">Sex <span class="muted-copy">\(optional\)<\/span><\/label>/);
+    assert.match(newFormHtml, /<label for="pre-sex">Sex <span class="muted-copy">\(required for Ready\)<\/span><\/label>/);
     for (const value of SEX_VALUES) assert.match(newFormHtml, new RegExp(`<option value="${value}"`));
     assert.doesNotMatch(newFormHtml, /<option value="Other">/,
       'new pre-enrollment forms offer only Male, Female, and blank sex values');
     assert.match(newFormHtml, /<select id="pre-emergency-relationship" name="emergencyContactRelationship">/);
     for (const value of EMERGENCY_RELATIONSHIPS) assert.ok(newFormHtml.includes(`value="${value}"`), `${value} relationship option is present`);
-    assert.match(newFormHtml, /Optional student profile, address, family, and emergency details[\s\S]*?These details are not required to submit the paper record as Ready/);
+    assert.match(newFormHtml, /Student profile, address, family, and emergency details · required for Ready[\s\S]*?Every field in this section is required for Ready/);
+    assert.doesNotMatch(newFormHtml, /These details are not required to submit the paper record as Ready/);
     assert.match(newFormHtml, /aria-describedby="pre-email-help"/);
     assert.match(newFormHtml, /id="pre-email-help">This email will be used for the student’s account\./);
     assert.ok(newFormHtml.indexOf('<label for="pre-email">Email</label>') < newFormHtml.indexOf('data-pre-enrollment-optional-profile'),
-      'required Email stays visible before the collapsed optional profile details');
+      'required Email stays visible before the collapsed Ready-required profile details');
     assert.match(newFormHtml, /<details class="pre-enrollment-optional-details" data-pre-enrollment-optional-profile>/,
-      'optional profile, address, family, and emergency details are collapsed on a clean form');
+      'Ready-required profile, address, family, and emergency details are collapsed on a clean form');
     assert.match(newFormHtml, /<details class="pre-enrollment-optional-details" data-pre-enrollment-receipts><summary>Optional receipt checklist/,
       'the optional receipt checklist has a separate collapsed disclosure');
     for (const [id, name] of [['pre-lrn', 'lrn'], ['pre-track', 'preferredTrack'], ['pre-grade', 'targetGradeLevel'],
@@ -1153,12 +1246,15 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
     assert.equal(successfulCreates[0].record.status, 'draft');
     const validReady = await fetch(`${origin}/pre-enrollments`, {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ _csrf: csrfToken, idempotencyKey: 'a342bc01-2a68-4f19-a7fd-4d5bb1d83270', ...readyInput() }),
+      body: new URLSearchParams({ _csrf: csrfToken, idempotencyKey: 'a342bc01-2a68-4f19-a7fd-4d5bb1d83270',
+        ...readyInput({ emergencyContactSameAsStudent: '1' }) }),
       redirect: 'manual'
     });
     assert.equal(validReady.status, 303, 'the new Draft content guard leaves a complete Ready submission valid');
     assert.equal(successfulCreates.length, 2);
     assert.equal(successfulCreates[1].record.status, 'ready_for_registrar');
+    assert.equal(successfulCreates[1].record.emergencyContactAddress, successfulCreates[1].record.address,
+      'a complete Ready request can use the same-address copy behavior');
     const readyFailure = await fetch(`${origin}/pre-enrollments`, {
       method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ _csrf: csrfToken, idempotencyKey: 'a342bc01-2a68-4f19-a7fd-4d5bb1d83262',
@@ -1169,12 +1265,28 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
     assert.match(readyFailureHtml, /Complete the paper form/);
     assert.match(readyFailureHtml, /href="#pre-last" data-error-target="lastName">Last name/);
     assert.match(readyFailureHtml, /href="#pre-lrn" data-error-target="lrn">LRN/);
+    for (const [field, id] of [
+      ['sex', 'pre-sex'], ['profilePhone', 'pre-profile-phone'], ['birthplace', 'pre-birthplace'], ['facebookName', 'pre-facebook-name'],
+      ['addressBlockLotStreetPurok', 'student-address-addressBlockLotStreetPurok'], ['addressBarangay', 'student-address-addressBarangay'],
+      ['addressCity', 'student-address-addressCity'], ['addressProvince', 'student-address-addressProvince'], ['addressZip', 'student-address-addressZip'],
+      ['emergencyContactPerson', 'pre-emergency-person'], ['emergencyContactRelationship', 'pre-emergency-relationship'],
+      ['emergencyContactPhone', 'pre-emergency-phone'], ['motherName', 'pre-mother-name'], ['motherPhone', 'pre-mother-phone'],
+      ['fatherName', 'pre-father-name'], ['fatherPhone', 'pre-father-phone'],
+      ['emergencyContactAddressBlockLotStreetPurok', 'emergency-address-emergencyContactAddressBlockLotStreetPurok'],
+      ['emergencyContactAddressBarangay', 'emergency-address-emergencyContactAddressBarangay'],
+      ['emergencyContactAddressCity', 'emergency-address-emergencyContactAddressCity'],
+      ['emergencyContactAddressProvince', 'emergency-address-emergencyContactAddressProvince'],
+      ['emergencyContactAddressZip', 'emergency-address-emergencyContactAddressZip']
+    ]) {
+      assert.match(readyFailureHtml, new RegExp(`href="#${id}" data-error-target="${field}"`),
+        `${field} Ready error links to its visible control`);
+    }
     assert.match(readyFailureHtml, /data-unsaved-initially-dirty="true"/);
     const recoveredFirstName = readyFailureHtml.match(/<input id="pre-first"[^>]*>/)?.[0] || '';
     assert.match(recoveredFirstName, /value="Recovered first name"/);
     assert.doesNotMatch(recoveredFirstName, /\bmaxlength=/, 'invalid name text is shown intact instead of being truncated');
-    assert.match(readyFailureHtml, /<details class="pre-enrollment-optional-details" data-pre-enrollment-optional-profile>/,
-      'required-field Ready errors do not expand unrelated optional details');
+    assert.match(readyFailureHtml, /<details class="pre-enrollment-optional-details" data-pre-enrollment-optional-profile open>/,
+      'Ready-required profile errors open the details disclosure');
     assert.match(readyFailureHtml, /<details class="pre-enrollment-optional-details" data-pre-enrollment-receipts>/,
       'required-field Ready errors leave the optional receipt checklist collapsed');
     const invalidOptionalProfile = await fetch(`${origin}/pre-enrollments`, {
