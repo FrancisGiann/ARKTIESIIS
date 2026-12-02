@@ -102,12 +102,12 @@ test('pending annual enrollment hands off assessment, voucher resolution, and ex
     await pool.execute(`INSERT INTO pre_enrollments
       (id, idempotency_key, request_fingerprint, school_year, first_name, middle_name, last_name, lrn,
         target_grade_level, email, status, created_by, updated_by, created_by_role, applicant_kind)
-      VALUES (?, ?, ?, '2026-2027', 'Ari', 'Mae', 'Sample', ?, 'Grade 11', ?, 'enrollment_started', ?, ?, 'front_desk', 'continuing')`,
+      VALUES (?, ?, ?, '2026-2027', 'Ari', 'Mae', 'Sample', ?, 'Grade 11', ?, 'enrollment_started', ?, ?, 'front_desk', 'new')`,
     [preEnrollmentId, uuid(), 'b'.repeat(64), lrn, `learner-${uuid()}@integration.invalid`, frontDeskId, frontDeskId]);
     const [annual] = await pool.execute(`INSERT INTO annual_enrollments
       (student_id, school_year, grade_level, voucher_code, intake_status, created_by, intake_kind,
         entry_term_number, account_activation_pending, pre_enrollment_id)
-      VALUES (?, '2026-2027', 'Grade 11', 'PUB', 'pending', ?, 'transferee', 2, 1, ?)`, [studentId, registrarId, preEnrollmentId]);
+      VALUES (?, '2026-2027', 'Grade 11', 'PUB', 'pending', ?, 'new', 2, 1, ?)`, [studentId, registrarId, preEnrollmentId]);
     const annualId = Number(annual.insertId);
     const enrollmentIds = [];
     for (let index = 0; index < termIds.length; index += 1) {

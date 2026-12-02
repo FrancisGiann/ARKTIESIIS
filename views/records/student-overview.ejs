@@ -30,10 +30,10 @@
       <% if (student.status === 'archived') { %><p class="muted-copy">This student record is archived. Annual and academic history is read-only.</p>
       <% } else if (needsConfirmation.length) { %>
         <h3>Review for confirmation</h3>
-        <ul class="student-next-actions"><% for (const record of needsConfirmation) { %><li><a class="table-action" href="/registrar/intake/<%= record.annual_enrollment_id %>/review">Review for confirmation · <%= record.school_year %> · <%= record.grade_level %></a></li><% } %></ul>
+        <ul class="student-next-actions"><% for (const record of needsConfirmation) { %><li><a class="table-action" href="/registrar/intake/<%= record.annual_enrollment_id %>/review">Review for confirmation · <%= record.school_year %> · <%= record.grade_level %></a><% if (record.intake_kind === 'transferee') { %><br><a class="table-action" href="/registrar/intake/<%= record.annual_enrollment_id %>/transferee-review">Read-only previous-school review</a><% } %></li><% } %></ul>
       <% } else if (annualRecords.length) { %>
         <h3>Annual enrollment records</h3>
-        <ul class="student-next-actions"><% for (const record of annualRecords) { %><li><a class="table-action" href="/registrar/intake/<%= record.annual_enrollment_id %>/manage">Open enrollment · <%= record.school_year %> · <%= record.grade_level %></a></li><% } %></ul>
+        <ul class="student-next-actions"><% for (const record of annualRecords) { %><li><a class="table-action" href="/registrar/intake/<%= record.annual_enrollment_id %>/manage">Open enrollment · <%= record.school_year %> · <%= record.grade_level %></a><% if (record.intake_kind === 'transferee') { %><br><a class="table-action" href="/registrar/intake/<%= record.annual_enrollment_id %>/transferee-review">Read-only previous-school review</a><% } %></li><% } %></ul>
       <% } else { %>
         <p>No current annual enrollment is linked to front-desk paper intake. Existing term and grade history remains available under Academics.</p>
         <a class="table-action" href="/pre-enrollments<%= student.lrn ? `?search=${encodeURIComponent(student.lrn)}` : '' %>">Review front-desk paper intake</a>

@@ -922,7 +922,7 @@ function createPreEnrollmentTransactionHarness({ evaluation = null, students = [
       if (normalized.startsWith('SELECT account.id, account.role')) {
         return { recordset: [{ id: 1, role: 'front_desk', first_name: 'Synthetic', last_name: 'Desk' }] };
       }
-      if (normalized.startsWith('SELECT id, request_fingerprint FROM pre_enrollments WHERE idempotency_key')) {
+      if (normalized.startsWith('SELECT id, request_fingerprint, status FROM pre_enrollments WHERE idempotency_key')) {
         const prior = createdSubmissions.get(call.inputs.idempotencyKey);
         return { recordset: prior ? [{ ...prior }] : [] };
       }
@@ -942,7 +942,7 @@ function createPreEnrollmentTransactionHarness({ evaluation = null, students = [
       if (normalized.startsWith('SELECT entry.*')) return { recordset: current ? [{ ...current }] : [] };
       if (normalized.startsWith('SELECT * FROM pre_enrollment_receipts')) return { recordset: [] };
       if (normalized.startsWith('INSERT INTO pre_enrollments')) {
-        createdSubmissions.set(call.inputs.idempotencyKey, { id: call.inputs.recordId, request_fingerprint: call.inputs.fingerprint });
+        createdSubmissions.set(call.inputs.idempotencyKey, { id: call.inputs.recordId, request_fingerprint: call.inputs.fingerprint, status: call.inputs.status });
       }
       if (normalized.startsWith('UPDATE pre_enrollments SET')) return { rowsAffected: [1] };
       return { recordset: [], rowsAffected: [1] };
@@ -1073,11 +1073,20 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
         if (input.lastName === 'stale-version') throw new PreEnrollmentError('This record changed after the form was opened. Reload and review the latest version.', 409);
         throw new PreEnrollmentError('The correction needs a current accepted evaluation.', 409, 'readmissionEvaluationBinding');
       },
+      async discardDraft(actorId, id, version) {
+        calls.push(['discardDraft', actorId, id, version]);
+        return { id, version: Number(version) + 1, status: 'discarded' };
+      },
       async listAcceptedReadmissionChoices(actorId, schoolYear) { choicesCalls.push([actorId, schoolYear]); return [acceptedChoice]; },
       async get(actorId, id) {
         calls.push(['get', actorId]);
-        const record = detailRecord(id, ['b342bc01-2a68-4f19-a7fd-4d5bb1d83261', 'd342bc01-2a68-4f19-a7fd-4d5bb1d83261', 'e342bc01-2a68-4f19-a7fd-4d5bb1d83261'].includes(id)
-          ? 'enrollment_started' : 'ready_for_registrar');
+        const record = detailRecord(id, id === '7342bc01-2a68-4f19-a7fd-4d5bb1d83261' ? 'draft'
+          : ['b342bc01-2a68-4f19-a7fd-4d5bb1d83261', 'd342bc01-2a68-4f19-a7fd-4d5bb1d83261', 'e342bc01-2a68-4f19-a7fd-4d5bb1d83261'].includes(id)
+            ? 'enrollment_started' : 'ready_for_registrar');
+        if (id === '7342bc01-2a68-4f19-a7fd-4d5bb1d83261') {
+          record.version = 2;
+          record.events = record.events.slice(0, 1);
+        }
         if (id === 'c342bc01-2a68-4f19-a7fd-4d5bb1d83261') {
           record.applicant_kind = 'new';
           record.birth_date = null;
@@ -1123,11 +1132,59 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
     assert.match(frontDeskListHtml, /Last updated[\s\S]*?2026-10-03[\s\S]*?By Front Desk/);
     assert.doesNotMatch(frontDeskListHtml, /<table[^>]*pre-enrollment-list-table/,
       'front-desk records use stacked identity rows rather than a wide table');
+    const draftDetail = await fetch(`${origin}/pre-enrollments/7342bc01-2a68-4f19-a7fd-4d5bb1d83261`);
+    const draftDetailHtml = await draftDetail.text();
+    assert.equal(draftDetail.status, 200);
+    assert.match(draftDetailHtml, /action="\/pre-enrollments\/7342bc01-2a68-4f19-a7fd-4d5bb1d83261\/discard"[\s\S]*?data-confirm-title="Discard this Draft\?"/);
+    assert.match(draftDetailHtml, /name="version" value="2"/);
+    assert.match(draftDetailHtml, /data-enable-confirmed-delete disabled>Discard Draft/,
+      'the destructive submit stays disabled until confirmation support loads');
+    assert.match(draftDetailHtml, /<noscript><span[^>]*>Enable JavaScript to confirm discarding this Draft/);
+    assert.match(draftDetailHtml, /src="\/js\/pre-enrollment-delete\.js" defer/);
+    const registrarDraft = await fetch(`${origin}/pre-enrollments/7342bc01-2a68-4f19-a7fd-4d5bb1d83261`, {
+      headers: { 'x-test-role': 'registrar' }
+    });
+    assert.match(await registrarDraft.text(), /Discard Draft/);
+    const adminDraft = await fetch(`${origin}/pre-enrollments/7342bc01-2a68-4f19-a7fd-4d5bb1d83261`, {
+      headers: { 'x-test-role': 'database_admin' }
+    });
+    const adminDraftHtml = await adminDraft.text();
+    assert.equal(adminDraft.status, 200);
+    assert.doesNotMatch(adminDraftHtml, /Discard Draft|\/discard/,
+      'database administrators keep read-only access to Draft records');
+    for (const token of [undefined, 'invalid-csrf-token']) {
+      const fields = { version: '2' };
+      if (token !== undefined) fields._csrf = token;
+      const rejected = await fetch(`${origin}/pre-enrollments/7342bc01-2a68-4f19-a7fd-4d5bb1d83261/discard`, {
+        method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams(fields)
+      });
+      assert.equal(rejected.status, 403, 'Draft discard requires a valid CSRF token');
+    }
+    const adminDiscard = await fetch(`${origin}/pre-enrollments/7342bc01-2a68-4f19-a7fd-4d5bb1d83261/discard`, {
+      method: 'POST', headers: { 'x-test-role': 'database_admin', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ _csrf: csrfToken, version: '2' })
+    });
+    assert.equal(adminDiscard.status, 403, 'the server rejects direct discard requests by database administrators');
+    const confirmedDiscard = await fetch(`${origin}/pre-enrollments/7342bc01-2a68-4f19-a7fd-4d5bb1d83261/discard`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ _csrf: csrfToken, version: '2' }), redirect: 'manual'
+    });
+    assert.equal(confirmedDiscard.status, 303);
+    assert.equal(confirmedDiscard.headers.get('location'), '/pre-enrollments?notice=draftDiscarded');
+    assert.deepEqual(calls.find((call) => call[0] === 'discardDraft'), ['discardDraft', roleIds.front_desk,
+      '7342bc01-2a68-4f19-a7fd-4d5bb1d83261', '2']);
+    for (const role of ['teacher', 'finance', 'student']) {
+      assert.equal((await fetch(`${origin}/pre-enrollments/7342bc01-2a68-4f19-a7fd-4d5bb1d83261/discard`, {
+        method: 'POST', headers: { 'x-test-role': role, 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ _csrf: csrfToken, version: '2' })
+      })).status, 403);
+    }
     const newFormResponse = await fetch(`${origin}/pre-enrollments/new`);
     assert.equal(newFormResponse.status, 200);
     assert.match(newFormResponse.headers.get('cache-control'), /no-store/);
     const newFormHtml = await newFormResponse.text();
-    assert.match(newFormHtml, /Voucher type as written <span class="muted-copy">\(optional\)<\/span>/);
+    assert.match(newFormHtml, /<label for="pre-voucher-type">Voucher type as written<\/label>/);
     assert.match(newFormHtml, /name="voucherTypeText"/);
     assert.doesNotMatch(newFormHtml, /voucher category|voucherCategoryText/i,
       'removed voucher category is absent from active paper forms');
@@ -1145,13 +1202,13 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
     assert.match(newFormHtml, /src="\/js\/paper-program-fields\.js" defer/);
     assert.match(newFormHtml, /Three long brown envelopes received/);
     assert.match(newFormHtml, /<label for="pre-email">Email<\/label>/);
-    assert.match(newFormHtml, /<label for="pre-sex">Sex <span class="muted-copy">\(required for Ready\)<\/span><\/label>/);
+    assert.match(newFormHtml, /<label for="pre-sex">Sex<\/label>/);
     for (const value of SEX_VALUES) assert.match(newFormHtml, new RegExp(`<option value="${value}"`));
     assert.doesNotMatch(newFormHtml, /<option value="Other">/,
       'new pre-enrollment forms offer only Male, Female, and blank sex values');
     assert.match(newFormHtml, /<select id="pre-emergency-relationship" name="emergencyContactRelationship">/);
     for (const value of EMERGENCY_RELATIONSHIPS) assert.ok(newFormHtml.includes(`value="${value}"`), `${value} relationship option is present`);
-    assert.match(newFormHtml, /Student profile, address, family, and emergency details · required for Ready[\s\S]*?Every field in this section is required for Ready/);
+    assert.match(newFormHtml, /<summary>Student profile, address, family, and emergency details<\/summary>[\s\S]*?Every field in this section is required for Ready/);
     assert.doesNotMatch(newFormHtml, /These details are not required to submit the paper record as Ready/);
     assert.match(newFormHtml, /aria-describedby="pre-email-help"/);
     assert.match(newFormHtml, /id="pre-email-help">This email will be used for the student’s account\./);
@@ -1159,8 +1216,18 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
       'required Email stays visible before the collapsed Ready-required profile details');
     assert.match(newFormHtml, /<details class="pre-enrollment-optional-details" data-pre-enrollment-optional-profile>/,
       'Ready-required profile, address, family, and emergency details are collapsed on a clean form');
-    assert.match(newFormHtml, /<details class="pre-enrollment-optional-details" data-pre-enrollment-receipts><summary>Optional receipt checklist/,
-      'the optional receipt checklist has a separate collapsed disclosure');
+    assert.match(newFormHtml, /<details class="pre-enrollment-optional-details" data-pre-enrollment-receipts><summary>Receipt checklist · eight paper requirements and envelopes<\/summary>/,
+      'the receipt checklist has a separate collapsed disclosure without an optional marker');
+    assert.match(newFormHtml, /<legend>National ID<\/legend>/,
+      'the National ID legend does not use an optional marker');
+    assert.doesNotMatch(newFormHtml, /\((?:optional|required for Ready[^)]*)\)/i,
+      'field labels do not use optional or Ready requirement suffixes');
+    assert.match(newFormHtml, /required for a return after a break/,
+      'the return evaluation keeps its conditional requirement label');
+    assert.match(newFormHtml, /For a return after a break, choose the accepted evaluation for this applicant, school year, and grade/,
+      'the return evaluation keeps its conditional help text');
+    assert.match(newFormHtml, /New and continuing enrollments require it\./,
+      'the birth-date requirement remains in field help rather than its label');
     for (const [id, name] of [['pre-lrn', 'lrn'], ['pre-track', 'preferredTrack'], ['pre-grade', 'targetGradeLevel'],
       ['pre-prior-grade', 'priorGradeLevel'], ['pre-prior-school', 'priorSchool'], ['pre-signature-check', 'studentSignaturePresent'],
       ['pre-received-date', 'receivedDate']]) {
@@ -1262,7 +1329,17 @@ test('pre-enrollment routes keep database administrators read-only and deny unre
     });
     const readyFailureHtml = await readyFailure.text();
     assert.equal(readyFailure.status, 400);
-    assert.match(readyFailureHtml, /Complete the paper form/);
+    assert.match(readyFailureHtml, /Complete the required fields before submitting as Ready/);
+    const compactReadyError = readyFailureHtml.match(/<div class="form-alert pre-enrollment-error-summary"[\s\S]*?<\/div>/)?.[0] || '';
+    const readyErrorCount = Number(compactReadyError.match(/(\d+) fields need attention/)?.[1]);
+    assert.ok(readyErrorCount > 1, 'many missing Ready fields show an optional field count');
+    assert.match(compactReadyError, /Go to first field: Last name/,
+      'the compact validation summary gives an immediate action for the first invalid control');
+    assert.match(compactReadyError, new RegExp(`<summary>Show all ${readyErrorCount} fields<\/summary>`));
+    assert.equal(compactReadyError.match(/<li>/g)?.length, readyErrorCount,
+      'the expandable list preserves an individual link for each invalid field');
+    assert.doesNotMatch(compactReadyError, /first name, middle name|student address block|emergency contact address/,
+      'the alert does not repeat the long prose list of required fields');
     assert.match(readyFailureHtml, /href="#pre-last" data-error-target="lastName">Last name/);
     assert.match(readyFailureHtml, /href="#pre-lrn" data-error-target="lrn">LRN/);
     for (const [field, id] of [

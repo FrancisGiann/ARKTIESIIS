@@ -149,7 +149,8 @@ function createPreEnrollmentRouter({ getPool, sql, preEnrollmentService } = {}) 
     try {
       const result = await service.list(req.authUser.id, req.query || {});
       return privateHeaders(res).status(status).render('pre-enrollments/index', {
-        title: 'Pre-enrollment records', currentUser: req.authUser, csrfToken: ensureCsrfToken(req), ...result, error
+        title: 'Pre-enrollment records', currentUser: req.authUser, csrfToken: ensureCsrfToken(req), ...result, error,
+        notice: req.query?.notice === 'draftDiscarded' ? 'Draft discarded.' : null
       });
     } catch (loadError) {
       if (loadError instanceof PreEnrollmentError) return res.status(loadError.status).render('error', { title: 'Pre-enrollment records', message: loadError.message });
@@ -201,6 +202,17 @@ function createPreEnrollmentRouter({ getPool, sql, preEnrollmentService } = {}) 
         catch { return res.status(error.status).render('error', { title: 'Pre-enrollment record', message: error.message }); }
       }
       return res.status(503).render('error', { title: 'Pre-enrollment unavailable', message: 'The paper pre-enrollment record could not be updated.' });
+    }
+  });
+  router.post('/:id/discard', async (req, res) => {
+    if (!hasValidCsrfToken(req)) return res.status(403).render('error', { title: 'Forbidden', message: 'The form session expired. Reload the page and try again.' });
+    if (req.authUser.role === 'database_admin') return res.status(403).render('error', { title: 'Forbidden', message: 'Database administrators have read-only access to pre-enrollment records.' });
+    try {
+      await service.discardDraft(req.authUser.id, req.params.id, req.body?.version);
+      return res.redirect(303, '/pre-enrollments?notice=draftDiscarded');
+    } catch (error) {
+      if (error instanceof PreEnrollmentError) return res.status(error.status).render('error', { title: 'Draft not discarded', message: error.message });
+      return res.status(503).render('error', { title: 'Pre-enrollment unavailable', message: 'The Draft could not be discarded.' });
     }
   });
   router.get('/:id', async (req, res) => {

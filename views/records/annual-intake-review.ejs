@@ -22,6 +22,7 @@
   <% if (!record || !checklist || !financeReadiness) { %>
     <section class="admin-section"><p>The final review could not be loaded. Return to enrollments to try again.</p><a class="button button--secondary" href="/registrar/intake">Return to enrollments</a></section>
   <% } else { %>
+    <% if (record.parent.intake_kind === 'transferee' && !transfereeReviewReady) { %><section class="notice-panel" aria-labelledby="transferee-review-blocker"><h2 id="transferee-review-blocker">Complete the previous-school review</h2><p>Registrar approval of the complete prior-school subject record is required before the Finance handoff.</p><p><a class="button button--primary" href="/registrar/intake/<%= annualId %>/transferee-review">Open previous-school review</a></p></section><% } %>
     <% if (awaitingFinance) { %><section class="notice-panel" aria-labelledby="finance-handoff-heading"><h2 id="finance-handoff-heading">Finance handoff is next</h2><p>The saved intake is waiting for Finance. Finance reviews and posts the current assessment; any required entry-term tuition DP is recorded through the payment workflow. Return here for final Registrar review when the status is Ready for Registrar.</p><p><a class="button button--secondary" href="/registrar/intake/<%= annualId %>/manage">View saved enrollment</a></p></section><% } %>
     <% const parent = record.parent; const birthDate = parent.birth_date ? (parent.birth_date instanceof Date ? parent.birth_date.toISOString().slice(0, 10) : String(parent.birth_date).slice(0, 10)) : 'Not recorded'; const startDate = parent.enrollment_start_date ? (parent.enrollment_start_date instanceof Date ? parent.enrollment_start_date.toISOString().slice(0, 10) : String(parent.enrollment_start_date).slice(0, 10)) : 'Not recorded'; %>
     <% const statusLabel = (value) => {
@@ -71,11 +72,21 @@
       <p><a class="table-action" href="/registrar/records/students/<%= parent.student_id %>/edit">Edit profile or term placements</a></p>
     </section>
 
+    <% if (parent.intake_kind === 'transferee') { %>
+      <section class="admin-section" aria-labelledby="transferee-academic-review-title">
+        <div class="admin-section__heading"><div><h2 id="transferee-academic-review-title">Previous-school academic review</h2><p>Registrar approval of the complete prior-school subject record is required before a Finance handoff.</p></div></div>
+        <% if (transfereeReviewReady && transfereeReviewBinding?.approvedReview) { %>
+          <p class="form-success" role="status">Approved review revision <%= transfereeReviewBinding.approvedReview.version %> is ready for handoff.</p>
+        <% } else { %><p class="form-alert" role="status">Complete and approve the previous-school record before sending the Finance handoff.</p><% } %>
+        <p><a class="button button--secondary" href="/registrar/intake/<%= annualId %>/transferee-review">Open previous-school review</a></p>
+      </section>
+    <% } %>
+
     <section class="admin-section" aria-labelledby="paper-clearance-review-title">
       <div class="admin-section__heading"><div><h2 id="paper-clearance-review-title">Earlier-term paper forms</h2><p>A registrar must record completion for each required earlier attended term after inspecting the returned paper form before this enrollment is finalized. Finance payments and document checklists are separate records.</p></div></div>
       <% if (!prerequisiteReview) { %><p class="form-alert" role="alert">Earlier-term paper review is unavailable. Registrar handoff is blocked.</p>
       <% } else if (prerequisiteReview.kind === 'exempt') { %>
-        <p>This is a <%= prerequisiteReview.intakeKind === 'readmission' ? 'readmission' : 'new-student' %> entry. There is no internal preceding-year clearance gate for this first enrollment.</p>
+        <p>This is a <%= prerequisiteReview.intakeKind === 'readmission' ? 'readmission' : prerequisiteReview.intakeKind === 'transferee' ? 'transferee' : 'new-student' %> entry. There is no internal preceding-year clearance gate for this first enrollment.</p>
       <% } else if (prerequisiteReview.kind === 'already_confirmed' || prerequisiteReview.kind === 'already_activated') { %>
         <p>This annual enrollment was already activated. Paper clearance status is shown separately in the Clearance workspace.</p>
       <% } else { %>
@@ -171,7 +182,8 @@
           <input type="hidden" name="idempotencyKey" value="<%= values.idempotencyKey %>">
           <input type="hidden" name="clearanceFingerprint" value="<%= prerequisiteReview?.fingerprint || '' %>">
           <input type="hidden" name="prerequisiteFingerprint" value="<%= handoffStatus?.currentPrerequisiteFingerprint || '' %>">
-          <button class="button button--primary" type="submit" <%= prerequisiteReview?.ready ? '' : 'disabled' %>>Send handoff</button>
+          <% if (transfereeReviewBinding?.approvedReview) { %><input type="hidden" name="transfereeReviewRevisionId" value="<%= transfereeReviewBinding.approvedReview.id %>"><input type="hidden" name="transfereeReviewVersion" value="<%= transfereeReviewBinding.approvedReview.version %>"><% } %>
+          <button class="button button--primary" type="submit" <%= handoffReady ? '' : 'disabled' %>>Send handoff</button>
           <a class="button button--secondary" href="/registrar/intake/<%= annualId %>/manage">Back to student record</a>
         </form>
       <% } %>

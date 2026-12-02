@@ -3,7 +3,8 @@
   const statusLabels = {
     draft: 'Draft',
     ready_for_registrar: 'Ready for registrar',
-    enrollment_started: 'Enrollment status unavailable'
+    enrollment_started: 'Enrollment status unavailable',
+    discarded: 'Discarded'
   };
   const eventLabels = {
     created: 'Record created',
@@ -57,7 +58,7 @@
     : record.status === 'enrollment_started' && record.linkedAnnualEnrollment?.intake_status === 'enrolled'
       ? 'pre-enrollment-status--confirmed'
       : record.status === 'enrollment_started' ? 'pre-enrollment-status--started' : 'pre-enrollment-status--draft';
-  const applicantKindLabels = { new: 'New applicant', continuing: 'Continuing student', readmission: 'Returning after a break' };
+  const applicantKindLabels = { new: 'New applicant', continuing: 'Continuing student', readmission: 'Returning after a break', transferee: 'Transferee' };
   const annualStatusLabels = {
     pending: 'Awaiting registrar confirmation', enrolled: 'Enrollment confirmed',
     cancelled: 'Cancelled', dropped: 'Dropped', transferred: 'Transferred', legacy: 'Historical record'
@@ -82,6 +83,17 @@
     <div class="pre-enrollment-detail-actions">
       <% if (['front_desk', 'registrar'].includes(currentUser.role) && record.status !== 'enrollment_started') { %>
         <a class="button button--secondary" href="/pre-enrollments/<%= encodeURIComponent(record.id) %>/edit">Edit paper record</a>
+      <% } %>
+      <% if (['front_desk', 'registrar'].includes(currentUser.role) && record.status === 'draft') { %>
+        <form class="pre-enrollment-discard-form" method="post" action="/pre-enrollments/<%= encodeURIComponent(record.id) %>/discard"
+          data-confirm data-confirm-title="Discard this Draft?"
+          data-confirm-message="This Draft will leave active pre-enrollment lists. Its change history will be retained."
+          data-confirm-accept-label="Discard Draft">
+          <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+          <input type="hidden" name="version" value="<%= record.version %>">
+          <button class="button button--danger" type="submit" data-enable-confirmed-delete disabled>Discard Draft</button>
+        </form>
+        <noscript><span class="muted-copy">Enable JavaScript to confirm discarding this Draft.</span></noscript>
       <% } %>
       <% if (currentUser.role === 'registrar' && record.status === 'ready_for_registrar' && !needsFirstLoginIdentity) { %>
         <a class="button button--primary" href="/registrar/intake/new?preEnrollmentId=<%= encodeURIComponent(record.id) %>">Start enrollment</a>
@@ -295,4 +307,5 @@
     <% } %>
   </section>
 </main>
+<% if (['front_desk', 'registrar'].includes(currentUser.role) && record.status === 'draft') { %><script src="/js/pre-enrollment-delete.js" defer></script><% } %>
 <%- include('../partials/foot') %>

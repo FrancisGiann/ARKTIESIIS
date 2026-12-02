@@ -273,7 +273,7 @@ function normalizeRecord(input = {}, { actorName = '', current = null, currentRe
   result.fatherPhone = withField('fatherPhone', () => normalizePhone(input.fatherPhone, 'Father’s phone'));
   result.email = withField('email', () => normalizeEmail(input.email));
   result.applicantKind = input.applicantKind === undefined || input.applicantKind === '' ? 'new' : input.applicantKind;
-  if (!['new', 'continuing', 'readmission'].includes(result.applicantKind)) throw new PreEnrollmentError('Choose New, Continuing, or Returning after a break.', 400, 'applicantKind');
+  if (!['new', 'continuing', 'readmission', 'transferee'].includes(result.applicantKind)) throw new PreEnrollmentError('Choose New, Continuing, Returning after a break, or Transferee.', 400, 'applicantKind');
   const sex = withField('sex', () => printable(input.sex ?? '', 'Sex', 20));
   if (!sex) result.sex = null;
   else if (current && input.sex === current.sex && !readySubmission) result.sex = current.sex;
@@ -594,6 +594,7 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
       }
       return;
     }
+    if (record.applicantKind === 'transferee') return;
     if (record.applicantKind !== 'readmission') {
       throw new PreEnrollmentError('This applicant needs Returning after a break and an accepted return evaluation.', 409, 'applicantKind');
     }
@@ -680,8 +681,11 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
       return await runTransaction(async (transaction) => {
         const actor = await requireActor(transaction.request(), actorId, CREATE_ROLES);
         const prior = await transaction.request().input('idempotencyKey', sql.Char(36), idempotencyKey)
-          .query(`SELECT id, request_fingerprint FROM pre_enrollments WHERE idempotency_key = @idempotencyKey FOR UPDATE`);
+          .query(`SELECT id, request_fingerprint, status FROM pre_enrollments WHERE idempotency_key = @idempotencyKey FOR UPDATE`);
         if (prior.recordset?.[0]) {
+          if (prior.recordset[0].status === 'discarded') {
+            throw new PreEnrollmentError('This submission token belongs to a discarded record. Start a new paper record.', 409);
+          }
           if (prior.recordset[0].request_fingerprint !== recordFingerprint) throw new PreEnrollmentError('This submission token was already used for different paper details.', 409);
           return { id: prior.recordset[0].id, alreadyCreated: true };
         }
@@ -720,8 +724,11 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
       if (isDuplicateKeyError(error)) {
         const pool = await getPool();
         const prior = await pool.request().input('idempotencyKey', sql.Char(36), idempotencyKey)
-          .query('SELECT id, request_fingerprint FROM pre_enrollments WHERE idempotency_key = @idempotencyKey');
+          .query('SELECT id, request_fingerprint, status FROM pre_enrollments WHERE idempotency_key = @idempotencyKey');
         if (prior.recordset?.[0]) {
+          if (prior.recordset[0].status === 'discarded') {
+            throw new PreEnrollmentError('This submission token belongs to a discarded record. Start a new paper record.', 409);
+          }
           if (prior.recordset[0].request_fingerprint !== recordFingerprint) throw new PreEnrollmentError('This submission token was already used for different paper details.', 409);
           return { id: prior.recordset[0].id, alreadyCreated: true };
         }
@@ -738,7 +745,7 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
         FROM pre_enrollments AS entry
         LEFT JOIN staff_profiles AS creator ON creator.user_id = entry.created_by
         LEFT JOIN staff_profiles AS updater ON updater.user_id = entry.updated_by
-        WHERE entry.id = @recordId${forUpdate ? ' FOR UPDATE' : ''}`);
+        WHERE entry.id = @recordId AND entry.status <> 'discarded'${forUpdate ? ' FOR UPDATE' : ''}`);
     return result.recordset?.[0] || null;
   }
 
@@ -807,7 +814,7 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
       ? `AND NOT EXISTS (SELECT 1 FROM annual_enrollments AS linked
           WHERE linked.pre_enrollment_id = entry.id AND linked.intake_status = 'enrolled')`
       : '';
-    const where = `WHERE (@search = '' OR CONCAT_WS(' ', entry.first_name, entry.middle_name, entry.last_name, entry.suffix) LIKE @searchPattern ESCAPE '~'
+    const where = `WHERE entry.status <> 'discarded' AND (@search = '' OR CONCAT_WS(' ', entry.first_name, entry.middle_name, entry.last_name, entry.suffix) LIKE @searchPattern ESCAPE '~'
         OR entry.lrn LIKE @searchPattern ESCAPE '~') AND (@schoolYear = '' OR entry.school_year = @schoolYear)
         AND (@status = '' OR entry.status = @status) ${frontDeskVisibility}`;
     const params = (request) => request.input('search', sql.NVarChar(100), search)
@@ -901,6 +908,50 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
     });
   }
 
+  async function discardDraft(actorInput, recordIdInput, expectedVersionInput) {
+    const actorId = normalizeActorId(actorInput);
+    const recordId = normalizeUuid(recordIdInput, 'pre-enrollment record');
+    const expectedVersion = Number(expectedVersionInput);
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+      throw new PreEnrollmentError('Reload this pre-enrollment record before discarding it.', 409);
+    }
+    return runTransaction(async (transaction) => {
+      const actor = await requireActor(transaction.request(), actorId, EDIT_ROLES);
+      const current = await getRecord(transaction.request(), recordId, true);
+      if (!current) throw new PreEnrollmentError('Pre-enrollment record not found.', 404);
+      if (Number(current.version) !== expectedVersion) {
+        throw new PreEnrollmentError('This record changed after it was opened. Reload and review the latest version before discarding it.', 409);
+      }
+      if (current.status !== 'draft') {
+        throw new PreEnrollmentError('Only a saved Draft can be discarded. Ready records and records with enrollment started cannot be discarded.', 409);
+      }
+      const linkedAnnual = await transaction.request().input('recordId', sql.Char(36), recordId)
+        .query('SELECT id FROM annual_enrollments WHERE pre_enrollment_id = @recordId LIMIT 1 FOR UPDATE');
+      if (linkedAnnual.recordset?.length) {
+        throw new PreEnrollmentError('This Draft is linked to an annual enrollment and cannot be discarded.', 409);
+      }
+      const nextVersion = expectedVersion + 1;
+      const changed = await transaction.request().input('recordId', sql.Char(36), recordId)
+        .input('expectedVersion', sql.Int, expectedVersion).input('nextVersion', sql.Int, nextVersion)
+        .input('actorId', sql.Int, actor.id)
+        .query(`UPDATE pre_enrollments SET status = 'discarded', version = @nextVersion,
+            updated_by = @actorId, updated_at = UTC_TIMESTAMP(3)
+          WHERE id = @recordId AND version = @expectedVersion AND status = 'draft'`);
+      if (changed.rowsAffected?.[0] !== 1) {
+        throw new PreEnrollmentError('This record changed or enrollment started. Reload before discarding it.', 409);
+      }
+      await writeEvent(transaction.request(), {
+        recordId, actorId: actor.id, eventType: 'discarded', version: nextVersion,
+        fromStatus: 'draft', toStatus: 'discarded'
+      });
+      await transaction.request().input('auditActor', sql.Int, actor.id).input('auditEntityId', sql.NVarChar(100), recordId)
+        .input('auditDetails', sql.NVarChar(sql.MAX), JSON.stringify({ version: nextVersion }))
+        .query(`INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details_json)
+          VALUES (@auditActor, 'pre_enrollment.draft_discarded', 'pre_enrollment', @auditEntityId, @auditDetails)`);
+      return { id: recordId, version: nextVersion, status: 'discarded' };
+    });
+  }
+
   async function openConversion(actorInput, recordIdInput) {
     const actorId = normalizeActorId(actorInput);
     const recordId = normalizeUuid(recordIdInput, 'pre-enrollment record');
@@ -949,7 +1000,7 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
     return record;
   }
 
-  return { create, update, get, getActorDisplayName, list, listAcceptedReadmissionChoices, listReceiptCountDefaults,
+  return { create, update, discardDraft, get, getActorDisplayName, list, listAcceptedReadmissionChoices, listReceiptCountDefaults,
     openConversion, getForConversion, RECEIPT_REQUIREMENTS };
 }
 

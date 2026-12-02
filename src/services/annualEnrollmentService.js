@@ -56,6 +56,15 @@ function normalizeId(value, label) {
   return id;
 }
 
+function normalizeOptionalReviewId(value, label, { allowZero = false } = {}) {
+  if (value == null || value === '') return null;
+  const raw = typeof value === 'number' ? String(value) : value;
+  if (typeof raw !== 'string' || !/^\d{1,18}$/.test(raw)) throw new AnnualEnrollmentError(`Choose a valid ${label}.`);
+  const number = Number(raw);
+  if (!Number.isSafeInteger(number) || number < (allowZero ? 0 : 1)) throw new AnnualEnrollmentError(`Choose a valid ${label}.`);
+  return number;
+}
+
 function normalizeUuid(value, label = 'submission') {
   if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
     throw new AnnualEnrollmentError(`The ${label} token is invalid. Reload the form and try again.`);
@@ -425,7 +434,10 @@ function createAnnualEnrollmentService({
     const parentResult = await pool.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
       .query(`SELECT annual.id AS annual_enrollment_id, annual.student_id, annual.school_year, annual.grade_level,
           annual.voucher_code, annual.voucher_category, annual.intake_status, annual.intake_kind,
-          annual.entry_term_number, annual.enrollment_start_date, annual.account_activation_pending,
+          annual.entry_term_number, annual.enrollment_start_date, annual.account_activation_pending, annual.pre_enrollment_id,
+          source.applicant_kind AS source_applicant_kind,
+          classification.id AS transferee_classification_event_id, classification.reason AS transferee_classification_reason,
+          classification.changed_at AS transferee_classification_changed_at,
           student.student_no, student.lrn, student.sex,
           annual.esc_id, annual.eform_status, annual.eform_remarks, annual.lis_status, annual.lis_remarks,
           annual.vms_status, annual.vms_remarks, annual.acquaintance_waiver_status, annual.acquaintance_party,
@@ -449,6 +461,9 @@ function createAnnualEnrollmentService({
           activation.id AS entry_activation_id, activation.activated_at AS entry_activated_at,
           activation.entry_dp_state AS activated_entry_dp_state
         FROM annual_enrollments AS annual INNER JOIN students AS student ON student.id = annual.student_id
+        LEFT JOIN pre_enrollments AS source ON source.id = annual.pre_enrollment_id
+        LEFT JOIN annual_intake_classification_events AS classification
+          ON classification.annual_enrollment_id = annual.id AND classification.pre_enrollment_id = annual.pre_enrollment_id
         LEFT JOIN users AS student_account ON student_account.id = student.user_id
         LEFT JOIN annual_registrar_confirmations AS confirmation ON confirmation.annual_enrollment_id = annual.id
         LEFT JOIN (
@@ -595,6 +610,98 @@ function createAnnualEnrollmentService({
           VALUES (@actorId, @action, 'annual_enrollment', @entityId, @details)`);
       return { annualEnrollmentId, changedFields: changed.map(([field]) => field), unchanged: false };
     });
+  }
+
+  async function correctAnnualNewIntakeToTransferee(actorInput, annualEnrollmentInput, input = {}) {
+    const annualEnrollmentId = normalizeId(annualEnrollmentInput, 'annual enrollment');
+    const reason = printable(input.reason || '', 'Correction reason', 500, { required: true });
+    return runTransaction(async (transaction) => {
+      const actor = await requireRegistrar(transaction.request(), actorInput);
+      const owner = await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+        .query('SELECT student_id FROM annual_enrollments WHERE id = @annualEnrollmentId');
+      const studentId = Number(owner.recordset?.[0]?.student_id);
+      if (!Number.isSafeInteger(studentId) || studentId < 1) throw new AnnualEnrollmentError('Annual enrollment not found.', 404);
+      const student = await debtRevisions.lockStudent(transaction, studentId);
+      if (!student) throw new AnnualEnrollmentError('Student record not found.', 404);
+      const currentResult = await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+        .query(`SELECT annual.id, annual.student_id, annual.intake_kind, annual.intake_status, annual.pre_enrollment_id,
+            annual.readmission_evaluation_id, annual.readmission_evaluation_version,
+            student.status AS student_status, source.applicant_kind, source.readmission_evaluation_id AS source_evaluation_id,
+            source.readmission_evaluation_version AS source_evaluation_version, source.status AS source_status,
+            source.created_by_role, existing.id AS classification_event_id
+          FROM annual_enrollments AS annual
+          INNER JOIN students AS student ON student.id = annual.student_id
+          LEFT JOIN pre_enrollments AS source ON source.id = annual.pre_enrollment_id
+          LEFT JOIN annual_intake_classification_events AS existing
+            ON existing.annual_enrollment_id = annual.id AND existing.pre_enrollment_id = annual.pre_enrollment_id
+          WHERE annual.id = @annualEnrollmentId FOR UPDATE`);
+      const current = currentResult.recordset?.[0];
+      if (!current) throw new AnnualEnrollmentError('Annual enrollment not found.', 404);
+      if (current.intake_kind === 'transferee' && current.classification_event_id) {
+        return { annualEnrollmentId, alreadyCorrected: true, classificationEventId: Number(current.classification_event_id) };
+      }
+      if (current.intake_kind !== 'new' || current.intake_status !== 'pending' || current.student_status === 'archived'
+        || !current.pre_enrollment_id || current.applicant_kind !== 'new' || current.source_status !== 'enrollment_started'
+        || current.created_by_role !== 'front_desk' || current.readmission_evaluation_id || current.readmission_evaluation_version
+        || current.source_evaluation_id || current.source_evaluation_version) {
+        throw new AnnualEnrollmentError('Only an unactivated, pending New intake with its original Front Desk source can be corrected to Transferee.', 409);
+      }
+      const closed = await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+        .query(`SELECT (SELECT id FROM annual_entry_activations WHERE annual_enrollment_id = @annualEnrollmentId LIMIT 1) AS activation_id,
+            (SELECT id FROM annual_registrar_confirmations WHERE annual_enrollment_id = @annualEnrollmentId LIMIT 1) AS confirmation_id`);
+      if (closed.recordset?.[0]?.activation_id || closed.recordset?.[0]?.confirmation_id) {
+        throw new AnnualEnrollmentError('An activated or historically confirmed intake cannot be reclassified.', 409);
+      }
+      const updated = await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+        .query(`UPDATE annual_enrollments SET intake_kind = 'transferee', updated_at = UTC_TIMESTAMP(6)
+          WHERE id = @annualEnrollmentId AND intake_status = 'pending' AND intake_kind = 'new'`);
+      if (updated.rowsAffected?.at(-1) !== 1) throw new AnnualEnrollmentError('The annual intake changed. Reload and review it again.', 409);
+      const inserted = await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+        .input('sourceId', sql.Char(36), current.pre_enrollment_id).input('reason', sql.NVarChar(500), reason)
+        .input('actorId', sql.Int, actor.id)
+        .query(`INSERT INTO annual_intake_classification_events
+          (annual_enrollment_id, pre_enrollment_id, from_kind, to_kind, reason, changed_by)
+          VALUES (@annualEnrollmentId, @sourceId, 'new', 'transferee', @reason, @actorId)`);
+      if (!Number.isSafeInteger(Number(inserted.insertId)) || Number(inserted.insertId) < 1) {
+        throw new Error('Transferee classification correction insert returned no identifier.');
+      }
+      await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+        .query(`UPDATE annual_registrar_handoff_events SET activation_attempt_status = 'registrar_review_required',
+            last_activation_attempt_at = UTC_TIMESTAMP(6), last_activation_error_code = 'intake_classification_changed'
+          WHERE annual_enrollment_id = @annualEnrollmentId AND activation_attempt_status <> 'activated'`);
+      await writeAudit(transaction, actor, 'annual_intake_classification_corrected', annualEnrollmentId, {
+        sourcePreEnrollmentId: String(current.pre_enrollment_id).toLowerCase(), from: 'new', to: 'transferee',
+        classificationEventId: Number(inserted.insertId)
+      });
+      return { annualEnrollmentId, classificationEventId: Number(inserted.insertId), alreadyCorrected: false };
+    });
+  }
+
+  async function getTransfereeAcademicReviewBinding(actorInput, annualEnrollmentInput) {
+    const annualEnrollmentId = normalizeId(annualEnrollmentInput, 'annual enrollment');
+    const pool = await getPool();
+    await requireRegistrar(pool.request(), actorInput);
+    const annualResult = await pool.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+      .query(`SELECT annual.intake_kind, annual.pre_enrollment_id, source.applicant_kind,
+          classification.id AS classification_event_id
+        FROM annual_enrollments AS annual
+        LEFT JOIN pre_enrollments AS source ON source.id = annual.pre_enrollment_id
+        LEFT JOIN annual_intake_classification_events AS classification
+          ON classification.annual_enrollment_id = annual.id AND classification.pre_enrollment_id = annual.pre_enrollment_id
+        WHERE annual.id = @annualEnrollmentId`);
+    const annual = annualResult.recordset?.[0];
+    if (!annual) throw new AnnualEnrollmentError('Annual enrollment not found.', 404);
+    if (annual.intake_kind !== 'transferee' || (annual.applicant_kind !== 'transferee' && !annual.classification_event_id)) {
+      return { required: false, approvedReview: null, latestReviewVersion: null };
+    }
+    const result = await pool.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+      .query(`SELECT id, review_version, review_status FROM transferee_academic_review_revisions
+        WHERE annual_enrollment_id = @annualEnrollmentId ORDER BY review_version DESC LIMIT 1`);
+    const row = result.recordset?.[0];
+    const latestVersion = Number(row?.review_version || 0);
+    return { required: true,
+      approvedReview: row?.review_status === 'approved' ? { id: Number(row.id), version: latestVersion } : null,
+      latestReviewVersion: latestVersion };
   }
 
   async function recordAnnualTag(actorInput, annualEnrollmentInput, input = {}) {
@@ -1240,7 +1347,7 @@ function createAnnualEnrollmentService({
           }
           actualIntakeKind = 'readmission';
         } else {
-          actualIntakeKind = 'new';
+          actualIntakeKind = preEnrollment.applicant_kind === 'transferee' ? 'transferee' : 'new';
         }
       } else {
         const targetYear = Number(String(entry.schoolYear).slice(0, 4));
@@ -1269,6 +1376,10 @@ function createAnnualEnrollmentService({
           actualIntakeKind = 'continuing';
           continuitySourceAnnualId = Number(latest.id);
         } else {
+          if (preEnrollment.applicant_kind === 'transferee') {
+            if (preEnrollment.readmission_evaluation_id) throw new AnnualEnrollmentError('A transferee classification cannot carry a return evaluation.', 409);
+            actualIntakeKind = 'transferee';
+          } else {
           if (preEnrollment.applicant_kind !== 'readmission' || !preEnrollment.readmission) {
             throw new AnnualEnrollmentError('This existing student has a break in prior participation. An accepted return evaluation is required.', 409);
           }
@@ -1276,6 +1387,7 @@ function createAnnualEnrollmentService({
             throw new AnnualEnrollmentError('The accepted return evaluation is not linked to the selected existing student. Reopen and re-accept the evaluation.', 409);
           }
           actualIntakeKind = 'readmission';
+          }
         }
 
         if (studentReviewSnapshot !== profileReviewFingerprint(student)) {
@@ -1937,14 +2049,31 @@ function createAnnualEnrollmentService({
     const clearanceSnapshotFingerprint = input.clearanceSnapshotFingerprint == null || input.clearanceSnapshotFingerprint === ''
       ? null : typeof input.clearanceSnapshotFingerprint === 'string' && /^[0-9a-f]{64}$/i.test(input.clearanceSnapshotFingerprint)
         ? input.clearanceSnapshotFingerprint.toLowerCase() : (() => { throw new AnnualEnrollmentError('Reload the fee and paper-clearance review before confirming enrollment.', 409); })();
-    const confirmationPayload = { annualEnrollmentId, clearanceSnapshotFingerprint };
-    const inputFingerprint = crypto.createHash('sha256').update(JSON.stringify(confirmationPayload)).digest('hex');
-    const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({ inputFingerprint, clearanceSnapshotFingerprint })).digest('hex');
     const pool = await getPool();
     const ownerResult = await pool.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
-      .query('SELECT student_id FROM annual_enrollments WHERE id = @annualEnrollmentId');
+      .query('SELECT student_id, intake_kind FROM annual_enrollments WHERE id = @annualEnrollmentId');
     const owner = ownerResult.recordset?.[0];
     if (!owner) throw new AnnualEnrollmentError('Annual enrollment not found.', 404);
+    const submittedTransfereeReviewId = owner.intake_kind === 'transferee'
+      ? normalizeId(String(input.transfereeReviewRevisionId || ''), 'approved previous-school review') : null;
+    const submittedTransfereeReviewVersion = owner.intake_kind === 'transferee'
+      ? normalizeId(String(input.transfereeReviewVersion || ''), 'approved previous-school review version') : null;
+    if (owner.intake_kind !== 'transferee'
+      && (input.transfereeReviewRevisionId != null || input.transfereeReviewVersion != null)) {
+      throw new AnnualEnrollmentError('A previous-school review binding was submitted for a non-transferee intake.', 409);
+    }
+    const confirmationPayload = { annualEnrollmentId, clearanceSnapshotFingerprint };
+    if (owner.intake_kind === 'transferee') {
+      confirmationPayload.transfereeReviewRevisionId = submittedTransfereeReviewId;
+      confirmationPayload.transfereeReviewVersion = submittedTransfereeReviewVersion;
+    }
+    const inputFingerprint = crypto.createHash('sha256').update(JSON.stringify(confirmationPayload)).digest('hex');
+    const requestPayload = { inputFingerprint, clearanceSnapshotFingerprint };
+    if (owner.intake_kind === 'transferee') {
+      requestPayload.transfereeReviewRevisionId = submittedTransfereeReviewId;
+      requestPayload.transfereeReviewVersion = submittedTransfereeReviewVersion;
+    }
+    const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify(requestPayload)).digest('hex');
     const ownerStudentId = Number(owner.student_id);
     return runTransaction(async (transaction) => {
       const actor = await requireRegistrar(transaction.request(), actorInput);
@@ -2034,6 +2163,12 @@ function createAnnualEnrollmentService({
         || !/^\d{12}$/.test(String(linkedSource.lrn || ''))) {
         throw new AnnualEnrollmentError('The front-desk paper source is no longer valid for this annual enrollment.', 409);
       }
+      const classificationResult = await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+        .input('preEnrollmentId', sql.Char(36), parent.pre_enrollment_id)
+        .query(`SELECT id FROM annual_intake_classification_events
+          WHERE annual_enrollment_id = @annualEnrollmentId AND pre_enrollment_id = @preEnrollmentId
+            AND from_kind = 'new' AND to_kind = 'transferee' LIMIT 1 FOR UPDATE`);
+      const classificationEvent = classificationResult.recordset?.[0] || null;
       if (parent.intake_kind === 'readmission') {
         if (!parent.readmission_evaluation_id || String(parent.readmission_evaluation_id).toLowerCase() !== String(linkedSource.readmission_evaluation_id || '').toLowerCase()
           || Number(parent.readmission_evaluation_version) !== Number(linkedSource.readmission_evaluation_version)) {
@@ -2051,9 +2186,16 @@ function createAnnualEnrollmentService({
         }
       } else if (parent.intake_kind === 'continuing'
         ? linkedSource.applicant_kind !== 'continuing' || linkedSource.readmission_evaluation_id
-        : linkedSource.applicant_kind === 'readmission' || linkedSource.readmission_evaluation_id) {
+        : parent.intake_kind === 'transferee'
+          ? linkedSource.readmission_evaluation_id || (linkedSource.applicant_kind === 'transferee'
+            ? Boolean(classificationEvent) : linkedSource.applicant_kind !== 'new' || !classificationEvent)
+          : parent.intake_kind === 'new'
+            ? linkedSource.applicant_kind !== 'new' || linkedSource.readmission_evaluation_id
+            : linkedSource.applicant_kind === 'readmission' || linkedSource.readmission_evaluation_id) {
         throw new AnnualEnrollmentError('The paper source classification no longer matches this enrollment.', 409);
       }
+      const transfereeReview = await bindTransfereeAcademicReview(transaction, parent,
+        submittedTransfereeReviewId, submittedTransfereeReviewVersion);
       await assertClearanceGate(transaction, 'assertAnnualEntryPrerequisitesInTransaction', {
         actorId: actor.id, annualId: annualEnrollmentId, expectedFingerprint: clearanceSnapshotFingerprint
       });
@@ -2103,15 +2245,20 @@ function createAnnualEnrollmentService({
         .input('requestFingerprint', sql.Char(64), requestFingerprint)
         .input('inputFingerprint', sql.Char(64), inputFingerprint)
         .input('clearanceSnapshotFingerprint', sql.Char(64), clearanceSnapshotFingerprint)
+        .input('transfereeReviewId', sql.BigInt, transfereeReview?.id ?? null)
+        .input('transfereeReviewVersion', sql.Int, transfereeReview?.version ?? null)
+        .input('classificationEventId', sql.BigInt, classificationEvent?.id ?? null)
         .query(`INSERT INTO annual_registrar_confirmations
           (annual_enrollment_id, student_id, school_year, grade_level, assessment_id, finance_review_id,
               entry_dp_state_at_confirmation, schedule_id, schedule_version, voucher_code_snapshot,
               payable_total, selection_json, assessment_snapshot_fingerprint, confirmed_by, idempotency_key, request_fingerprint,
-              entry_enrollment_id, input_fingerprint, clearance_snapshot_fingerprint)
+              entry_enrollment_id, input_fingerprint, clearance_snapshot_fingerprint,
+              transferee_review_revision_id, transferee_review_version, transferee_classification_event_id)
           VALUES (@annualEnrollmentId, @studentId, @schoolYear, @gradeLevel, @assessmentId, @financeReviewId,
             @entryDpState, @scheduleId, @scheduleVersion, @voucherCode,
             @payableTotal, @selectionJson, @assessmentSnapshotFingerprint, @actorId, @idempotencyKey, @requestFingerprint, @entryEnrollmentId,
-            @inputFingerprint, @clearanceSnapshotFingerprint)`);
+            @inputFingerprint, @clearanceSnapshotFingerprint, @transfereeReviewId,
+            @transfereeReviewVersion, @classificationEventId)`);
       if (!Number.isSafeInteger(inserted.insertId) || inserted.insertId < 1) throw new Error('Annual confirmation insert returned no identifier.');
       const enrollment = await finalizePlacementInTransaction(transaction, actor, Number(parent.entry_enrollment_id));
       await writeAudit(transaction, actor, 'annual_enrollment_confirmed', annualEnrollmentId, {
@@ -2159,6 +2306,12 @@ function createAnnualEnrollmentService({
       || !/^\d{12}$/.test(String(source.lrn || ''))) {
       throw new AnnualEnrollmentError('The front-desk paper source is no longer valid for this annual enrollment.', 409);
     }
+    const classificationResult = await transaction.request().input('annualEnrollmentId', sql.Int, Number(parent.id))
+      .input('preEnrollmentId', sql.Char(36), parent.pre_enrollment_id)
+      .query(`SELECT id FROM annual_intake_classification_events
+        WHERE annual_enrollment_id = @annualEnrollmentId AND pre_enrollment_id = @preEnrollmentId
+          AND from_kind = 'new' AND to_kind = 'transferee' LIMIT 1 FOR UPDATE`);
+    const classificationEvent = classificationResult.recordset?.[0] || null;
     if (parent.intake_kind === 'readmission') {
       if (!parent.readmission_evaluation_id || String(parent.readmission_evaluation_id).toLowerCase() !== String(source.readmission_evaluation_id || '').toLowerCase()
         || Number(parent.readmission_evaluation_version) !== Number(source.readmission_evaluation_version)) {
@@ -2176,7 +2329,12 @@ function createAnnualEnrollmentService({
       }
     } else if (parent.intake_kind === 'continuing'
       ? source.applicant_kind !== 'continuing' || source.readmission_evaluation_id
-      : source.applicant_kind === 'readmission' || source.readmission_evaluation_id) {
+      : parent.intake_kind === 'transferee'
+        ? source.readmission_evaluation_id || (source.applicant_kind === 'transferee'
+          ? Boolean(classificationEvent) : source.applicant_kind !== 'new' || !classificationEvent)
+        : parent.intake_kind === 'new'
+          ? source.applicant_kind !== 'new' || source.readmission_evaluation_id
+          : source.applicant_kind === 'readmission' || source.readmission_evaluation_id) {
       throw new AnnualEnrollmentError('The paper source classification no longer matches this enrollment.', 409);
     }
     if (parent.entry_status !== 'pending_payment' || parent.entry_finalized_at
@@ -2187,13 +2345,14 @@ function createAnnualEnrollmentService({
       id: String(source.id).toLowerCase(), lrn: source.lrn, schoolYear: source.school_year,
       gradeLevel: source.target_grade_level, applicantKind: source.applicant_kind,
       readmissionEvaluationId: source.readmission_evaluation_id == null ? null : String(source.readmission_evaluation_id).toLowerCase(),
-      readmissionEvaluationVersion: source.readmission_evaluation_version == null ? null : Number(source.readmission_evaluation_version)
+      readmissionEvaluationVersion: source.readmission_evaluation_version == null ? null : Number(source.readmission_evaluation_version),
+      transfereeClassificationEventId: classificationEvent ? Number(classificationEvent.id) : null
     };
     return parent;
   }
 
   function handoffPrerequisiteFingerprint(parent, clearanceFingerprint) {
-    return crypto.createHash('sha256').update(JSON.stringify({
+    const context = {
       annualEnrollmentId: Number(parent.id), studentId: Number(parent.student_id),
       schoolYear: parent.school_year, gradeLevel: parent.grade_level, intakeKind: parent.intake_kind,
       entryTermNumber: Number(parent.entry_term_number), continuitySourceAnnualId: parent.continuity_source_annual_enrollment_id == null
@@ -2209,7 +2368,61 @@ function createAnnualEnrollmentService({
       sourceReadmissionEvaluationId: parent.sourceContext?.readmissionEvaluationId || null,
       sourceReadmissionEvaluationVersion: parent.sourceContext?.readmissionEvaluationVersion ?? null,
       clearanceFingerprint
-    })).digest('hex');
+    };
+    if (parent.intake_kind === 'transferee') {
+      delete context.clearanceFingerprint;
+      context.transfereeClassificationEventId = parent.sourceContext?.transfereeClassificationEventId ?? null;
+      context.transfereeAcademicReviewRevisionId = parent.transfereeAcademicReviewRevisionId ?? null;
+      context.transfereeAcademicReviewVersion = parent.transfereeAcademicReviewVersion ?? null;
+      context.clearanceFingerprint = clearanceFingerprint;
+    }
+    return crypto.createHash('sha256').update(JSON.stringify(context)).digest('hex');
+  }
+
+  async function latestApprovedTransfereeReview(transaction, annualEnrollmentId) {
+    const result = await transaction.request().input('annualEnrollmentId', sql.Int, Number(annualEnrollmentId))
+      .query(`SELECT id, annual_enrollment_id, review_version, review_status
+        FROM transferee_academic_review_revisions
+        WHERE annual_enrollment_id = @annualEnrollmentId
+        ORDER BY review_version DESC LIMIT 1 FOR UPDATE`);
+    const row = result.recordset?.[0];
+    return row?.review_status === 'approved' ? { id: Number(row.id), version: Number(row.review_version) } : null;
+  }
+
+  async function bindTransfereeAcademicReview(transaction, parent, requestedId = null, requestedVersion = null) {
+    if (parent.intake_kind !== 'transferee') {
+      if (requestedId != null || requestedVersion != null) {
+        throw new AnnualEnrollmentError('A previous-school academic review binding was submitted for a non-transferee intake.', 409);
+      }
+      parent.transfereeAcademicReviewRevisionId = null;
+      parent.transfereeAcademicReviewVersion = null;
+      return null;
+    }
+    if (requestedId == null || requestedVersion == null) {
+      throw new AnnualEnrollmentError('Reload the approved previous-school review before sending the handoff.', 409);
+    }
+    const latest = await latestApprovedTransfereeReview(transaction, parent.id);
+    if (!latest) throw new AnnualEnrollmentError('Approve the complete previous-school academic review before sending the Finance handoff.', 409);
+    if (requestedId != null && (Number(requestedId) !== latest.id || Number(requestedVersion) !== latest.version)) {
+      throw new AnnualEnrollmentError('The approved previous-school review changed. Reload and send a fresh handoff.', 409);
+    }
+    if ((requestedId == null) !== (requestedVersion == null)) {
+      throw new AnnualEnrollmentError('Reload the approved previous-school review before sending the handoff.', 409);
+    }
+    parent.transfereeAcademicReviewRevisionId = latest.id;
+    parent.transfereeAcademicReviewVersion = latest.version;
+    return latest;
+  }
+
+  async function handoffReviewMatchesCurrent(transaction, parent, handoff) {
+    if (parent.intake_kind !== 'transferee') {
+      return handoff.transferee_review_revision_id == null && handoff.transferee_review_version == null
+        && handoff.transferee_classification_event_id == null;
+    }
+    const latest = await latestApprovedTransfereeReview(transaction, parent.id);
+    return Boolean(latest && Number(handoff.transferee_review_revision_id) === latest.id
+      && Number(handoff.transferee_review_version) === latest.version
+      && Number(handoff.transferee_classification_event_id || 0) === Number(parent.sourceContext?.transfereeClassificationEventId || 0));
   }
 
   async function saveHandoffAttempt(transaction, handoffId, status, errorCode) {
@@ -2226,6 +2439,17 @@ function createAnnualEnrollmentService({
       .query(`SELECT id FROM annual_entry_activations
         WHERE annual_enrollment_id = @annualEnrollmentId FOR UPDATE`);
     if (existing.recordset?.[0]) return { status: 'already_activated', annualEnrollmentId: Number(parent.id), activationId: Number(existing.recordset[0].id) };
+
+    if (parent.intake_kind === 'transferee') {
+      // Rebuild the same fingerprint that Registrar approved, then independently
+      // verify below that this exact binding is still the latest approved review.
+      parent.transfereeAcademicReviewRevisionId = handoff.transferee_review_revision_id ?? null;
+      parent.transfereeAcademicReviewVersion = handoff.transferee_review_version ?? null;
+    }
+    if (!await handoffReviewMatchesCurrent(transaction, parent, handoff)) {
+      await saveHandoffAttempt(transaction, handoff.id, 'registrar_review_required', 'transferee_academic_review_changed');
+      return { status: 'registrar_review_required', annualEnrollmentId: Number(parent.id) };
+    }
 
     try {
       await assertClearanceGate(transaction, 'revalidateAnnualEntryHandoffInTransaction', {
@@ -2282,12 +2506,19 @@ function createAnnualEnrollmentService({
       return { status: 'registrar_review_required', annualEnrollmentId: Number(parent.id) };
     }
     const selectionJson = JSON.stringify({ optionalLineIds: financeEvidence.optionalLineIds });
-    const confirmationInputFingerprint = crypto.createHash('sha256').update(JSON.stringify({
+    const confirmationPayload = {
       annualEnrollmentId: Number(parent.id), handoffId: Number(handoff.id),
       prerequisiteFingerprint: handoff.prerequisite_fingerprint,
       financeReviewId: Number(financeEvidence.financeReviewId), assessmentId: Number(financeEvidence.assessmentId),
       assessmentSnapshotFingerprint: financeEvidence.assessmentSnapshotFingerprint.toLowerCase()
-    })).digest('hex');
+    };
+    if (parent.intake_kind === 'transferee') {
+      confirmationPayload.transfereeReviewRevisionId = Number(handoff.transferee_review_revision_id);
+      confirmationPayload.transfereeReviewVersion = Number(handoff.transferee_review_version);
+      confirmationPayload.transfereeClassificationEventId = handoff.transferee_classification_event_id == null
+        ? null : Number(handoff.transferee_classification_event_id);
+    }
+    const confirmationInputFingerprint = crypto.createHash('sha256').update(JSON.stringify(confirmationPayload)).digest('hex');
     const confirmationRequestFingerprint = crypto.createHash('sha256')
       .update(JSON.stringify({ confirmationInputFingerprint, clearanceFingerprint: handoff.clearance_fingerprint })).digest('hex');
     const confirmation = await transaction.request()
@@ -2311,16 +2542,22 @@ function createAnnualEnrollmentService({
       .input('clearanceFingerprint', sql.Char(64), String(handoff.clearance_fingerprint).toLowerCase())
       .input('handoffId', sql.BigInt, Number(handoff.id))
       .input('entryDpState', sql.VarChar(24), financeEvidence.entryDpState)
+      .input('transfereeReviewId', sql.BigInt, parent.intake_kind === 'transferee' ? Number(handoff.transferee_review_revision_id) : null)
+      .input('transfereeReviewVersion', sql.Int, parent.intake_kind === 'transferee' ? Number(handoff.transferee_review_version) : null)
+      .input('classificationEventId', sql.BigInt, parent.intake_kind === 'transferee'
+        ? handoff.transferee_classification_event_id ?? null : null)
       .query(`INSERT INTO annual_registrar_confirmations
         (annual_enrollment_id, student_id, school_year, grade_level, assessment_id, finance_review_id,
           entry_dp_state_at_confirmation, registrar_handoff_event_id, schedule_id, schedule_version,
           voucher_code_snapshot, payable_total, selection_json, assessment_snapshot_fingerprint,
           confirmed_by, idempotency_key, request_fingerprint, entry_enrollment_id, input_fingerprint,
-          clearance_snapshot_fingerprint)
+          clearance_snapshot_fingerprint, transferee_review_revision_id, transferee_review_version,
+          transferee_classification_event_id)
         VALUES (@annualEnrollmentId, @studentId, @schoolYear, @gradeLevel, @assessmentId, @financeReviewId,
           @entryDpState, @handoffId, @scheduleId, @scheduleVersion, @voucherCode, @payableTotal,
           @selectionJson, @assessmentSnapshotFingerprint, @actorId, @idempotencyKey, @requestFingerprint,
-          @entryEnrollmentId, @inputFingerprint, @clearanceFingerprint)`);
+          @entryEnrollmentId, @inputFingerprint, @clearanceFingerprint, @transfereeReviewId,
+          @transfereeReviewVersion, @classificationEventId)`);
     if (!Number.isSafeInteger(Number(confirmation.insertId)) || Number(confirmation.insertId) < 1) {
       throw new Error('Digital enrollment compatibility confirmation returned no identifier.');
     }
@@ -2366,6 +2603,8 @@ function createAnnualEnrollmentService({
     }
     const annualEnrollmentId = normalizeId(annualInput, 'annual enrollment');
     const idempotencyKey = normalizeUuid(input.idempotencyKey, 'Registrar handoff');
+    const requestedReviewId = normalizeOptionalReviewId(input.transfereeReviewRevisionId, 'approved previous-school review');
+    const requestedReviewVersion = normalizeOptionalReviewId(input.transfereeReviewVersion, 'approved review version');
     const clearanceFingerprint = typeof input.clearanceFingerprint === 'string'
       && /^[0-9a-f]{64}$/i.test(input.clearanceFingerprint)
       ? input.clearanceFingerprint.toLowerCase() : null;
@@ -2375,8 +2614,17 @@ function createAnnualEnrollmentService({
     if (!clearanceFingerprint || !prerequisiteFingerprint) {
       throw new AnnualEnrollmentError('Reload the Registrar prerequisite review before sending the Finance handoff.', 409);
     }
-    const requestFingerprint = crypto.createHash('sha256')
-      .update(JSON.stringify({ annualEnrollmentId, clearanceFingerprint, prerequisiteFingerprint })).digest('hex');
+    const ownerPool = await getPool();
+    const ownerResult = await ownerPool.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
+      .query('SELECT intake_kind FROM annual_enrollments WHERE id = @annualEnrollmentId');
+    const owner = ownerResult.recordset?.[0];
+    if (!owner) throw new AnnualEnrollmentError('Annual enrollment not found.', 404);
+    const requestPayload = { annualEnrollmentId, clearanceFingerprint, prerequisiteFingerprint };
+    if (owner.intake_kind === 'transferee') {
+      requestPayload.transfereeReviewRevisionId = requestedReviewId;
+      requestPayload.transfereeReviewVersion = requestedReviewVersion;
+    }
+    const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify(requestPayload)).digest('hex');
     return runTransaction(async (transaction) => {
       const actor = await requireRegistrar(transaction.request(), actorInput);
       const ownerResult = await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
@@ -2388,7 +2636,9 @@ function createAnnualEnrollmentService({
       const priorResult = await transaction.request().input('idempotencyKey', sql.UniqueIdentifier, idempotencyKey)
         .query(`SELECT handoff.id, handoff.annual_enrollment_id, handoff.clearance_fingerprint,
             handoff.prerequisite_fingerprint,
-            handoff.request_fingerprint, handoff.activation_attempt_status
+            handoff.request_fingerprint, handoff.activation_attempt_status,
+            handoff.transferee_review_revision_id, handoff.transferee_review_version,
+            handoff.transferee_classification_event_id
           FROM annual_registrar_handoff_events AS handoff WHERE handoff.idempotency_key = @idempotencyKey FOR UPDATE`);
       const prior = priorResult.recordset?.[0];
       if (prior) {
@@ -2399,6 +2649,7 @@ function createAnnualEnrollmentService({
         return { annualEnrollmentId, handoffId: Number(prior.id), status: prior.activation_attempt_status, alreadyHandedOff: true };
       }
       const parent = await validateAnnualHandoffContext(transaction, annualEnrollmentId);
+      const academicReview = await bindTransfereeAcademicReview(transaction, parent, requestedReviewId, requestedReviewVersion);
       const review = await assertClearanceGate(transaction, 'assertAnnualEntryPrerequisitesInTransaction', {
         actorId: actor.id, annualId: annualEnrollmentId, expectedFingerprint: clearanceFingerprint
       });
@@ -2407,12 +2658,16 @@ function createAnnualEnrollmentService({
         throw new AnnualEnrollmentError('Academic prerequisites or the entry placement changed. Reload the Registrar review before sending the Finance handoff.', 409);
       }
       const latestResult = await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
-        .query(`SELECT id, handoff_version, clearance_fingerprint, prerequisite_fingerprint, activation_attempt_status
+        .query(`SELECT id, handoff_version, clearance_fingerprint, prerequisite_fingerprint, activation_attempt_status,
+            transferee_review_revision_id, transferee_review_version, transferee_classification_event_id
           FROM annual_registrar_handoff_events WHERE annual_enrollment_id = @annualEnrollmentId
           ORDER BY handoff_version DESC LIMIT 1 FOR UPDATE`);
       const latest = latestResult.recordset?.[0];
       if (latest && latest.prerequisite_fingerprint === handoffFingerprint
-        && latest.activation_attempt_status === 'awaiting_finance') {
+        && latest.activation_attempt_status === 'awaiting_finance'
+        && Number(latest.transferee_review_revision_id || 0) === Number(academicReview?.id || 0)
+        && Number(latest.transferee_review_version || 0) === Number(academicReview?.version || 0)
+        && Number(latest.transferee_classification_event_id || 0) === Number(parent.sourceContext?.transfereeClassificationEventId || 0)) {
         return { annualEnrollmentId, handoffId: Number(latest.id), status: latest.activation_attempt_status, alreadyHandedOff: true };
       }
       const version = Number(latest?.handoff_version || 0) + 1;
@@ -2426,18 +2681,28 @@ function createAnnualEnrollmentService({
         .input('prerequisiteFingerprint', sql.Char(64), handoffFingerprint)
         .input('idempotencyKey', sql.UniqueIdentifier, idempotencyKey)
         .input('requestFingerprint', sql.Char(64), requestFingerprint)
+        .input('transfereeReviewId', sql.BigInt, academicReview?.id ?? null)
+        .input('transfereeReviewVersion', sql.Int, academicReview?.version ?? null)
+        .input('classificationEventId', sql.BigInt, parent.sourceContext?.transfereeClassificationEventId ?? null)
         .input('actorId', sql.Int, actor.id)
         .query(`INSERT INTO annual_registrar_handoff_events
           (annual_enrollment_id, student_id, school_year, grade_level, handoff_version,
-            clearance_fingerprint, prerequisite_fingerprint, idempotency_key, request_fingerprint, handed_off_by, handed_off_by_role)
+            clearance_fingerprint, prerequisite_fingerprint, idempotency_key, request_fingerprint,
+            transferee_review_revision_id, transferee_review_version, transferee_classification_event_id,
+            handed_off_by, handed_off_by_role)
           VALUES (@annualEnrollmentId, @studentId, @schoolYear, @gradeLevel, @version,
-            @clearanceFingerprint, @prerequisiteFingerprint, @idempotencyKey, @requestFingerprint, @actorId, 'registrar')`);
+            @clearanceFingerprint, @prerequisiteFingerprint, @idempotencyKey, @requestFingerprint,
+            @transfereeReviewId, @transfereeReviewVersion, @classificationEventId, @actorId, 'registrar')`);
       if (!Number.isSafeInteger(inserted.insertId) || inserted.insertId < 1) throw new Error('Registrar handoff insert returned no identifier.');
       const handoff = { id: Number(inserted.insertId), clearance_fingerprint: review.fingerprint,
         prerequisite_fingerprint: handoffFingerprint, handed_off_by: actor.id,
-        idempotency_key: idempotencyKey, request_fingerprint: requestFingerprint };
+        idempotency_key: idempotencyKey, request_fingerprint: requestFingerprint,
+        transferee_review_revision_id: academicReview?.id ?? null,
+        transferee_review_version: academicReview?.version ?? null,
+        transferee_classification_event_id: parent.sourceContext?.transfereeClassificationEventId ?? null };
       await writeAudit(transaction, actor, 'annual_enrollment_handed_to_finance', annualEnrollmentId, {
-        handoffId: handoff.id, handoffVersion: version, prerequisiteFingerprint: handoffFingerprint
+        handoffId: handoff.id, handoffVersion: version, prerequisiteFingerprint: handoffFingerprint,
+        transfereeReviewVersion: academicReview?.version ?? null
       });
       const activation = await activateHandoffInTransaction(transaction, actor, parent, handoff, 'registrar_handoff');
       return { annualEnrollmentId, handoffId: handoff.id, status: activation.status,
@@ -2459,21 +2724,35 @@ function createAnnualEnrollmentService({
       const student = await debtRevisions.lockStudent(transaction, Number(owner.student_id));
       if (!student) throw new AnnualEnrollmentError('Student record not found.', 404);
       const parent = await validateAnnualHandoffContext(transaction, annualEnrollmentId);
+      const transfereeReview = parent.intake_kind === 'transferee'
+        ? await latestApprovedTransfereeReview(transaction, annualEnrollmentId) : null;
+      parent.transfereeAcademicReviewRevisionId = transfereeReview?.id ?? null;
+      parent.transfereeAcademicReviewVersion = transfereeReview?.version ?? null;
       const latestResult = await transaction.request().input('annualEnrollmentId', sql.Int, annualEnrollmentId)
         .query(`SELECT id, handoff_version, clearance_fingerprint, prerequisite_fingerprint,
-            activation_attempt_status, handed_off_at
+            activation_attempt_status, handed_off_at, transferee_review_revision_id,
+            transferee_review_version, transferee_classification_event_id
           FROM annual_registrar_handoff_events WHERE annual_enrollment_id = @annualEnrollmentId
           ORDER BY handoff_version DESC LIMIT 1`);
       const latest = latestResult.recordset?.[0];
       const currentFingerprint = handoffPrerequisiteFingerprint(parent, clearanceFingerprint);
       if (!latest) return { exists: false, matchesPrerequisites: false, status: null,
-        currentPrerequisiteFingerprint: currentFingerprint };
+        currentPrerequisiteFingerprint: currentFingerprint, transfereeReviewRequired: parent.intake_kind === 'transferee',
+        transfereeReviewReady: parent.intake_kind !== 'transferee' || Boolean(transfereeReview),
+        transfereeReview: transfereeReview || null };
       const blocked = ['academic_review_required', 'registrar_review_required'].includes(latest.activation_attempt_status);
+      const handoffReviewMatches = parent.intake_kind !== 'transferee'
+        || Boolean(transfereeReview && Number(latest.transferee_review_revision_id) === transfereeReview.id
+          && Number(latest.transferee_review_version) === transfereeReview.version
+          && Number(latest.transferee_classification_event_id || 0)
+            === Number(parent.sourceContext?.transfereeClassificationEventId || 0));
       return { exists: true, handoffId: Number(latest.id), handoffVersion: Number(latest.handoff_version),
         currentPrerequisiteFingerprint: currentFingerprint,
         handedOffAt: latest.handed_off_at, status: latest.activation_attempt_status,
+        transfereeReviewRequired: parent.intake_kind === 'transferee', transfereeReviewReady: handoffReviewMatches,
+        transfereeReview: transfereeReview || null,
         matchesPrerequisites: !blocked && latest.clearance_fingerprint === clearanceFingerprint
-          && latest.prerequisite_fingerprint === currentFingerprint };
+          && latest.prerequisite_fingerprint === currentFingerprint && handoffReviewMatches };
     });
   }
 
@@ -2502,7 +2781,9 @@ function createAnnualEnrollmentService({
         )
         SELECT annual.id AS annual_enrollment_id, annual.student_id, latest.id AS handoff_id,
           latest.clearance_fingerprint, latest.prerequisite_fingerprint, latest.activation_attempt_status,
-          latest.handed_off_by, latest.idempotency_key, latest.request_fingerprint
+          latest.handed_off_by, latest.idempotency_key, latest.request_fingerprint,
+          latest.transferee_review_revision_id, latest.transferee_review_version,
+          latest.transferee_classification_event_id
         FROM annual_enrollments AS annual
         INNER JOIN latest_handoffs AS latest ON latest.annual_enrollment_id = annual.id AND latest.handoff_rank = 1
         LEFT JOIN annual_entry_activations AS activation ON activation.annual_enrollment_id = annual.id
@@ -2528,7 +2809,10 @@ function createAnnualEnrollmentService({
       const activation = await activateHandoffInTransaction(transaction, actor, parent, {
         id: Number(candidate.handoff_id), clearance_fingerprint: candidate.clearance_fingerprint,
         prerequisite_fingerprint: candidate.prerequisite_fingerprint, handed_off_by: candidate.handed_off_by,
-        idempotency_key: candidate.idempotency_key, request_fingerprint: candidate.request_fingerprint
+        idempotency_key: candidate.idempotency_key, request_fingerprint: candidate.request_fingerprint,
+        transferee_review_revision_id: candidate.transferee_review_revision_id,
+        transferee_review_version: candidate.transferee_review_version,
+        transferee_classification_event_id: candidate.transferee_classification_event_id
       }, 'finance_commit');
       activations.push(activation);
     }
@@ -2743,6 +3027,7 @@ function createAnnualEnrollmentService({
     loadIntakeOptions, listTermOrderOptions, configureSchoolYearTermOrder,
     createAnnualIntake, listAnnualEnrollments, listAnnualEnrollmentsPage, listAnnualEnrollmentCounts,
     getAnnualManagementRecord, updateAnnualAdministrationDetails, recordAnnualTag, addSpecialSubject,
+    correctAnnualNewIntakeToTransferee, getTransfereeAcademicReviewBinding,
     previewDeparture, createDepartureCase, finalizeAnnualTerm, confirmAnnualEnrollment,
     submitRegistrarHandoff, getRegistrarHandoffStatus,
     activateFinanceHandoffsInTransaction: financeHandoffsInTransaction,

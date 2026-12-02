@@ -241,7 +241,7 @@ test('pre-enrollment migration recovery, role-gated receipts, annual conversion,
     await rawPool.execute('UPDATE staff_profiles SET first_name = ?, last_name = ? WHERE user_id = ?',
       [longStaffFirstName, 'B'.repeat(100), users.front_desk]);
     const boundedReceiver = await preEnrollments.create(users.front_desk, {
-      idempotencyKey: uuid(), schoolYear: '2028-2029', status: 'draft'
+      idempotencyKey: uuid(), schoolYear: '2028-2029', firstName: 'Bounded Receiver', status: 'draft'
     });
     const boundedReceiverDetail = await preEnrollments.get(users.registrar, boundedReceiver.id);
     assert.equal(boundedReceiverDetail.received_by, longStaffFirstName,
@@ -291,8 +291,52 @@ test('pre-enrollment migration recovery, role-gated receipts, annual conversion,
     await assert.rejects(preEnrollments.create(users.front_desk,
       readyPaper(uuid(), { lrn: '012345678901' })), { status: 409 }, 'complete LRN and school-year duplicates are rejected');
 
+    const discardKey = uuid();
+    const discardInput = { idempotencyKey: discardKey, schoolYear: '2027-2028', firstName: 'Discarded Draft',
+      lrn: '012345678990', status: 'draft' };
+    const discardCandidate = await preEnrollments.create(users.front_desk, discardInput);
+    const discardHistoryBefore = await queryOne(rawPool, `SELECT
+      (SELECT COUNT(*) FROM pre_enrollment_events WHERE pre_enrollment_id = ?) AS events,
+      (SELECT COUNT(*) FROM pre_enrollment_revisions WHERE pre_enrollment_id = ?) AS revisions`,
+    [discardCandidate.id, discardCandidate.id]);
+    await assert.rejects(preEnrollments.discardDraft(users.database_admin, discardCandidate.id, 1), { status: 403 },
+      'database administrators cannot discard a Draft');
+    await assert.rejects(preEnrollments.discardDraft(users.front_desk, discardCandidate.id, 2), { status: 409 },
+      'a stale version cannot discard the Draft');
+    assert.equal((await preEnrollments.get(users.front_desk, discardCandidate.id)).status, 'draft',
+      'a stale discard request leaves the Draft unchanged');
+    const discarded = await preEnrollments.discardDraft(users.registrar, discardCandidate.id, 1);
+    assert.deepEqual(discarded, { id: discardCandidate.id, version: 2, status: 'discarded' });
+    await assert.rejects(preEnrollments.get(users.front_desk, discardCandidate.id), { status: 404 },
+      'direct detail reads hide discarded rows');
+    await assert.rejects(preEnrollments.openConversion(users.registrar, discardCandidate.id), { status: 404 },
+      'conversion cannot open a discarded source');
+    await assert.rejects(preEnrollments.getForConversion(users.registrar, discardCandidate.id), { status: 404 },
+      'annual conversion source reads hide discarded rows');
+    assert.equal((await preEnrollments.list(users.front_desk, { search: 'Discarded Draft' })).pagination.totalRecords, 0,
+      'active list counts exclude discarded rows');
+    await assert.rejects(preEnrollments.create(users.front_desk, discardInput), { status: 409 },
+      'an old idempotency key cannot return or resurrect a discarded record');
+    const replacement = await preEnrollments.create(users.front_desk, { ...discardInput,
+      idempotencyKey: uuid(), firstName: 'Replacement Draft' });
+    assert.notEqual(replacement.id, discardCandidate.id,
+      'discarding releases the complete LRN for a new Draft in the same school year');
+    const discardHistoryAfter = await queryOne(rawPool, `SELECT
+      (SELECT COUNT(*) FROM pre_enrollment_events WHERE pre_enrollment_id = ?) AS events,
+      (SELECT COUNT(*) FROM pre_enrollment_revisions WHERE pre_enrollment_id = ?) AS revisions`,
+    [discardCandidate.id, discardCandidate.id]);
+    assert.equal(Number(discardHistoryAfter.events), Number(discardHistoryBefore.events) + 1,
+      'discard appends an event without deleting prior event history');
+    assert.equal(Number(discardHistoryAfter.revisions), Number(discardHistoryBefore.revisions),
+      'discard retains all saved field revisions');
+    const discardAudit = await queryOne(rawPool, `SELECT details_json FROM audit_logs
+      WHERE action = 'pre_enrollment.draft_discarded' AND entity_id = ?`, [discardCandidate.id]);
+    assert.deepEqual(JSON.parse(discardAudit.details_json), { version: 2 },
+      'the discard audit stores only the new version and no student fields');
     // Ready records support explicit correction and optimistic conflict handling before conversion.
     const stale = await preEnrollments.create(users.front_desk, readyPaper(uuid(), { lrn: '012345678902' }));
+    await assert.rejects(preEnrollments.discardDraft(users.registrar, stale.id, 1), { status: 409 },
+      'Ready records cannot be discarded by a direct service call');
     await rawPool.execute('UPDATE pre_enrollments SET voucher_category_text = ? WHERE id = ?', ['Legacy category', stale.id]);
     const staleInput = readyPaper(uuid(), { lrn: '012345678902', status: 'draft' });
     const staleLatest = await preEnrollments.get(users.front_desk, stale.id);
@@ -352,8 +396,9 @@ test('pre-enrollment migration recovery, role-gated receipts, annual conversion,
       transactionFactory: (currentPool) => new Transaction(currentPool), hashPassword: async () => 'integration-only-hash',
       createPassword: () => 'integration-only-password', termClearanceService });
     const missingSavedDob = await preEnrollments.create(users.front_desk, readyPaper(uuid(), {
-      lrn: '012345678918', birthDate: ''
+      lrn: '012345678918'
     }));
+    await rawPool.execute('UPDATE pre_enrollments SET birth_date = NULL WHERE id = ?', [missingSavedDob.id]);
     const missingDobConversion = await convertInput(missingSavedDob.id,
       (await preEnrollments.get(users.registrar, missingSavedDob.id)).version, { intakeKind: 'transferee' });
     const countsBeforeMissingDob = await queryOne(rawPool, `SELECT
@@ -481,6 +526,8 @@ test('pre-enrollment migration recovery, role-gated receipts, annual conversion,
     const sourceAfter = await preEnrollments.get(users.front_desk, conversionSource.id);
     assert.equal(sourceAfter.status, 'enrollment_started');
     assert.equal(Number(sourceAfter.version), Number(readyVersion) + 1);
+    await assert.rejects(preEnrollments.discardDraft(users.registrar, conversionSource.id, sourceAfter.version), { status: 409 },
+      'a source linked to an annual enrollment cannot be discarded after conversion starts');
     assert.equal(Number((await queryOne(rawPool, 'SELECT COUNT(*) AS count FROM student_physical_checklist_events')).count), 0,
       'paper receipt rows do not become physical verification events during conversion');
     await assert.rejects(preEnrollments.update(users.front_desk, conversionSource.id, sourceAfter.version,

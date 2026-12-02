@@ -1431,7 +1431,7 @@ function createTermClearanceService({ getPool = defaultGetPool, sql = defaultSql
     const annual = annualResult.recordset?.[0];
     if (!annual || Number(annual.student_id) !== Number(owner.student_id)) throw new TermClearanceError('Annual enrollment not found.', 404);
     if (annual.intake_kind !== 'continuing') {
-      const exempt = ['new', 'readmission'].includes(annual.intake_kind);
+      const exempt = ['new', 'readmission', 'transferee'].includes(annual.intake_kind);
       const data = { annualId, intakeKind: annual.intake_kind, exempt };
       const review = exempt
         ? { kind: 'exempt', intakeKind: annual.intake_kind, sourceAnnualId: null, terms: [], ready: true, blockers: [], fingerprint: fingerprint(data) }

@@ -5,6 +5,7 @@
     <% if (currentUser.role === 'front_desk') { %><a class="button button--primary" href="/pre-enrollments/new">Record paper form</a><% } %>
   </header>
   <% if (error) { %><p class="form-alert" role="alert"><%= error %></p><% } %>
+  <% if (notice) { %><p class="form-success" role="status"><%= notice %></p><% } %>
   <form class="filter-bar pre-enrollment-filter-bar" method="get" action="/pre-enrollments">
     <div class="field"><label for="pre-search">Student name or LRN</label><input id="pre-search" name="search" value="<%= filters.search %>" maxlength="100"></div>
     <div class="field"><label for="pre-year">School year</label><input id="pre-year" name="schoolYear" value="<%= filters.schoolYear %>" maxlength="20"></div>

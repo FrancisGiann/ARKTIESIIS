@@ -118,7 +118,7 @@ function createRetakeReferralService({
     const result = await tx.request().input('annualId', sql.Int, annualId)
       .query(`SELECT annual.id, annual.student_id, annual.school_year, annual.grade_level, annual.intake_kind,
           annual.intake_status, annual.entry_term_number, annual.readmission_evaluation_id,
-          annual.readmission_evaluation_version, student.status AS student_status,
+          annual.readmission_evaluation_version, annual.pre_enrollment_id, student.status AS student_status,
           student.lrn, student.student_no, student.first_name, student.middle_name, student.last_name, student.suffix
         FROM annual_enrollments AS annual
         INNER JOIN students AS student ON student.id = annual.student_id
@@ -129,6 +129,23 @@ function createRetakeReferralService({
       throw new RetakeReferralError('This annual enrollment is read-only for retake referrals.', 409);
     }
     return row;
+  }
+
+  async function validateTransfereeReviewBinding(tx, referral, annual) {
+    if (annual.intake_kind !== 'transferee') return;
+    if (!referral.transferee_review_revision_id || !referral.transferee_review_version) {
+      if (annual.intake_status !== 'pending' || !annual.pre_enrollment_id) return;
+      throw new RetakeReferralError('Approve the previous-school review before finalizing a transferee retake referral.', 409);
+    }
+    const result = await tx.request().input('annualId', sql.Int, Number(annual.id))
+      .query(`SELECT id, review_version, review_status FROM transferee_academic_review_revisions
+        WHERE annual_enrollment_id = @annualId ORDER BY review_version DESC LIMIT 1 FOR UPDATE`);
+    const latest = result.recordset?.[0];
+    if (!latest || latest.review_status !== 'approved'
+      || Number(latest.id) !== Number(referral.transferee_review_revision_id)
+      || Number(latest.review_version) !== Number(referral.transferee_review_version)) {
+      throw new RetakeReferralError('The previous-school review changed. Reload the latest approved review to refresh this referral.', 409);
+    }
   }
 
   async function currentReadmissionBinding(tx, annual) {
@@ -168,7 +185,8 @@ function createRetakeReferralService({
   async function requireDraft(tx, referralId, actorId) {
     const result = await tx.request().input('referralId', sql.BigInt, referralId)
       .query(`SELECT id, annual_enrollment_id, revision_no, intake_kind_snapshot, evaluation_reference,
-          readmission_evaluation_id, readmission_evaluation_version, status, is_current
+          readmission_evaluation_id, readmission_evaluation_version, status, is_current,
+          transferee_review_revision_id, transferee_review_version
         FROM registrar_retake_referrals WHERE id = @referralId FOR UPDATE`);
     const referral = result.recordset?.[0];
     if (!referral) throw new RetakeReferralError('Retake referral not found.', 404);
@@ -291,6 +309,7 @@ function createRetakeReferralService({
     const headerResult = await pool.request().input('referralId', sql.BigInt, referralId)
       .query(`SELECT referral.id, referral.annual_enrollment_id, referral.revision_no, referral.intake_kind_snapshot,
           referral.evaluation_reference, referral.readmission_evaluation_id, referral.readmission_evaluation_version,
+          referral.transferee_review_revision_id, referral.transferee_review_version,
           referral.status, referral.is_current, referral.created_at, referral.finalized_at,
           annual.student_id, annual.school_year, annual.grade_level, annual.intake_kind, annual.intake_status,
           annual.entry_term_number, student.student_no, student.lrn,
@@ -508,7 +527,8 @@ function createRetakeReferralService({
       const currentResult = await tx.request().input('referralId', sql.BigInt, referralId)
         .query(`SELECT referral.id, referral.annual_enrollment_id, referral.revision_no, referral.intake_kind_snapshot,
             referral.evaluation_reference, referral.readmission_evaluation_id, referral.readmission_evaluation_version,
-            referral.status, referral.is_current, annual.intake_status
+            referral.status, referral.is_current, referral.transferee_review_revision_id,
+            referral.transferee_review_version, annual.intake_status
           FROM registrar_retake_referrals AS referral INNER JOIN annual_enrollments AS annual
             ON annual.id = referral.annual_enrollment_id
           WHERE referral.id = @referralId FOR UPDATE`);
@@ -528,18 +548,23 @@ function createRetakeReferralService({
         .input('reference', sql.NVarChar(160), current.evaluation_reference)
         .input('evaluationId', sql.Char(36), binding.id)
         .input('evaluationVersion', sql.Int, binding.version)
+        .input('transfereeReviewId', sql.BigInt, current.transferee_review_revision_id ?? null)
+        .input('transfereeReviewVersion', sql.Int, current.transferee_review_version ?? null)
         .input('key', sql.Char(36), idempotencyKey).input('actorId', sql.Int, actorRow.id)
         .query(`INSERT INTO registrar_retake_referrals
           (annual_enrollment_id, revision_no, intake_kind_snapshot, evaluation_reference,
-            readmission_evaluation_id, readmission_evaluation_version, idempotency_key, created_by)
-          VALUES (@annualId, @revisionNo, @kind, @reference, @evaluationId, @evaluationVersion, @key, @actorId)`);
+            readmission_evaluation_id, readmission_evaluation_version, transferee_review_revision_id,
+            transferee_review_version, idempotency_key, created_by)
+          VALUES (@annualId, @revisionNo, @kind, @reference, @evaluationId, @evaluationVersion,
+            @transfereeReviewId, @transfereeReviewVersion, @key, @actorId)`);
       const newReferralId = dbId(inserted, 'Retake referral correction');
       await tx.request().input('newReferralId', sql.BigInt, newReferralId).input('annualId', sql.Int, current.annual_enrollment_id)
         .input('oldReferralId', sql.BigInt, referralId)
         .query(`INSERT INTO registrar_retake_referral_items
-          (referral_id, annual_enrollment_id, item_key_id, subject_name, subject_id, target_term_number, finance_explanation)
+          (referral_id, annual_enrollment_id, item_key_id, subject_name, subject_id, target_term_number,
+            finance_explanation, transferee_review_item_key)
           SELECT @newReferralId, item.annual_enrollment_id, item.item_key_id, item.subject_name,
-            item.subject_id, item.target_term_number, item.finance_explanation
+            item.subject_id, item.target_term_number, item.finance_explanation, item.transferee_review_item_key
           FROM registrar_retake_referral_items AS item WHERE item.referral_id = @oldReferralId`);
       await referralEvent(tx, newReferralId, actorRow.id, 'correction_started', { previousReferralId: referralId,
         revisionNo: Number(current.revision_no) + 1, previousEvaluationId: current.readmission_evaluation_id || null,
@@ -554,11 +579,196 @@ function createRetakeReferralService({
     });
   }
 
+  async function syncTransfereeAcademicReviewInTransaction(tx, {
+    actorId, annualEnrollmentId, reviewRevisionId, reviewVersion, items = []
+  } = {}) {
+    const actorRow = await actor({ request: () => tx.request() }, actorId, ['registrar'], 'Only the Registrar can prepare retake referrals.');
+    const annual = await readAnnual(tx, validId(String(annualEnrollmentId), 'annual enrollment'));
+    if (annual.intake_kind !== 'transferee' || annual.intake_status !== 'pending' || !annual.pre_enrollment_id) {
+      throw new RetakeReferralError('A previous-school review can prepare referrals only for a pending paper-backed transferee.', 409);
+    }
+    const revisionId = validId(String(reviewRevisionId), 'previous-school review', true);
+    const version = validId(String(reviewVersion), 'previous-school review version');
+    const revisionResult = await tx.request().input('revisionId', sql.BigInt, revisionId)
+      .input('annualId', sql.Int, Number(annual.id)).input('version', sql.Int, version)
+      .query(`SELECT id, review_version, review_status FROM transferee_academic_review_revisions
+        WHERE id = @revisionId AND annual_enrollment_id = @annualId AND review_version = @version FOR UPDATE`);
+    if (revisionResult.recordset?.[0]?.review_status !== 'approved') {
+      throw new RetakeReferralError('Approve the previous-school review before preparing retake items.', 409);
+    }
+    const alreadyResult = await tx.request().input('annualId', sql.Int, Number(annual.id)).input('revisionId', sql.BigInt, revisionId)
+      .query(`SELECT id, revision_no FROM registrar_retake_referrals
+        WHERE annual_enrollment_id = @annualId AND transferee_review_revision_id = @revisionId LIMIT 1 FOR UPDATE`);
+    if (alreadyResult.recordset?.[0]) {
+      return { referralId: Number(alreadyResult.recordset[0].id), alreadyPrepared: true };
+    }
+
+    const revisionNoResult = await tx.request().input('annualId', sql.Int, Number(annual.id))
+      .query('SELECT COALESCE(MAX(revision_no), 0) AS latest_revision_no FROM registrar_retake_referrals WHERE annual_enrollment_id = @annualId');
+    const nextRevisionNo = Number(revisionNoResult.recordset?.[0]?.latest_revision_no || 0) + 1;
+    const historyResult = await tx.request().input('annualId', sql.Int, Number(annual.id))
+      .query(`SELECT item.transferee_review_item_key, item.item_key_id, item.subject_name,
+          item.target_term_number, referral.revision_no,
+          MAX(CASE WHEN decision.decision = 'charge' THEN 1 ELSE 0 END) AS has_posted_charge
+        FROM registrar_retake_referrals AS referral
+        INNER JOIN registrar_retake_referral_items AS item ON item.referral_id = referral.id
+        LEFT JOIN finance_retake_item_decisions AS decision ON decision.item_key_id = item.item_key_id
+        WHERE referral.annual_enrollment_id = @annualId AND item.transferee_review_item_key IS NOT NULL
+        GROUP BY item.transferee_review_item_key, item.item_key_id, item.subject_name,
+          item.target_term_number, referral.revision_no
+        ORDER BY referral.revision_no DESC`);
+    const historicalItems = new Map();
+    for (const row of historyResult.recordset || []) {
+      const key = String(row.transferee_review_item_key).toLowerCase();
+      const rows = historicalItems.get(key) || [];
+      rows.push({ itemKeyId: Number(row.item_key_id), subjectName: row.subject_name,
+        targetTerm: Number(row.target_term_number), hasPostedCharge: Number(row.has_posted_charge) === 1,
+        revisionNo: Number(row.revision_no) });
+      historicalItems.set(key, rows);
+    }
+
+    const retakes = (Array.isArray(items) ? items : []).filter((item) => item?.resultOutcome
+      && ['failed', 'incomplete', 'withdrawn'].includes(item.resultOutcome) && item.nextAction === 'retake');
+    const currentResult = await tx.request().input('annualId', sql.Int, Number(annual.id))
+      .query(`SELECT id, revision_no, status, intake_kind_snapshot, evaluation_reference,
+          readmission_evaluation_id, readmission_evaluation_version, transferee_review_revision_id,
+          transferee_review_version
+        FROM registrar_retake_referrals WHERE annual_enrollment_id = @annualId AND is_current = 1 LIMIT 1 FOR UPDATE`);
+    const current = currentResult.recordset?.[0] || null;
+
+    if (!retakes.length) {
+      if (current) {
+        const deactivated = await tx.request().input('referralId', sql.BigInt, Number(current.id))
+          .query('UPDATE registrar_retake_referrals SET is_current = 0 WHERE id = @referralId AND is_current = 1');
+        if (deactivated.rowsAffected?.at(-1) !== 1) throw new RetakeReferralError('The existing referral changed. Reload the academic review.', 409);
+      }
+      return { referralId: null, itemCount: 0, alreadyPrepared: false };
+    }
+
+    const normalized = retakes.map((item) => {
+      if (typeof item.sourceItemKey !== 'string' || !UUID.test(item.sourceItemKey)) {
+        throw new RetakeReferralError('A retake subject is missing its stable official-record reference.', 409);
+      }
+      if (typeof item.subjectName !== 'string' || !item.subjectName.trim() || item.subjectName.length > 120) {
+        throw new RetakeReferralError('A retake subject name is invalid.', 409);
+      }
+      const targetTerm = Number(item.targetTermNumber);
+      if (!Number.isInteger(targetTerm)) throw new RetakeReferralError('Choose an applicable retake term.');
+      return { sourceItemKey: item.sourceItemKey.toLowerCase(), subjectName: item.subjectName.trim(), targetTerm };
+    });
+    if (new Set(normalized.map((item) => item.sourceItemKey)).size !== normalized.length) {
+      throw new RetakeReferralError('Each retake subject must have a unique official-record reference.', 409);
+    }
+    for (const item of normalized) await validateTargetTerm(tx, annual, item.targetTerm);
+
+    let referralId;
+    let revisionNo;
+    let existingItems = new Map();
+    if (current?.status === 'draft') {
+      const rows = await tx.request().input('referralId', sql.BigInt, Number(current.id))
+        .query(`SELECT item.id, item.item_key_id, item.subject_name, item.target_term_number,
+            item.transferee_review_item_key,
+            (SELECT COUNT(*) FROM finance_retake_item_decisions AS decision
+              WHERE decision.item_key_id = item.item_key_id) AS finance_decision_count
+          FROM registrar_retake_referral_items AS item
+          WHERE item.referral_id = @referralId FOR UPDATE`);
+      const desiredSourceKeys = new Set(normalized.map((item) => item.sourceItemKey));
+      const retainedSourceKeys = new Set();
+      existingItems = new Map((rows.recordset || []).filter((row) => row.transferee_review_item_key)
+        .map((row) => {
+          const key = String(row.transferee_review_item_key).toLowerCase();
+          if (Number(row.finance_decision_count) > 0 && desiredSourceKeys.has(key)) retainedSourceKeys.add(key);
+          return [key, { itemKeyId: Number(row.item_key_id), retained: Number(row.finance_decision_count) > 0 }];
+        }));
+      for (const row of rows.recordset || []) {
+        if (!row.transferee_review_item_key) continue;
+        const key = String(row.transferee_review_item_key).toLowerCase();
+        if (Number(row.finance_decision_count) > 0 && desiredSourceKeys.has(key)) continue;
+        await tx.request().input('itemId', sql.BigInt, Number(row.id)).input('referralId', sql.BigInt, Number(current.id))
+          .query('DELETE FROM registrar_retake_referral_items WHERE id = @itemId AND referral_id = @referralId');
+      }
+      referralId = Number(current.id);
+      revisionNo = Number(current.revision_no);
+      const updated = await tx.request().input('referralId', sql.BigInt, referralId)
+        .input('reviewId', sql.BigInt, revisionId).input('version', sql.Int, version)
+        .query(`UPDATE registrar_retake_referrals
+          SET transferee_review_revision_id = @reviewId, transferee_review_version = @version,
+              intake_kind_snapshot = 'transferee', evaluation_reference = 'Approved previous-school review',
+              readmission_evaluation_id = NULL, readmission_evaluation_version = NULL
+          WHERE id = @referralId AND status = 'draft' AND is_current = 1`);
+      if (updated.rowsAffected?.at(-1) !== 1) throw new RetakeReferralError('The draft changed while the review was being approved.', 409);
+      existingItems = new Map([...existingItems].filter(([key, value]) => retainedSourceKeys.has(key)));
+    } else {
+      if (current) {
+        const deactivated = await tx.request().input('referralId', sql.BigInt, Number(current.id))
+          .query('UPDATE registrar_retake_referrals SET is_current = 0 WHERE id = @referralId AND is_current = 1');
+        if (deactivated.rowsAffected?.at(-1) !== 1) throw new RetakeReferralError('The existing referral changed. Reload the academic review.', 409);
+      }
+      revisionNo = nextRevisionNo;
+      const inserted = await tx.request().input('annualId', sql.Int, Number(annual.id)).input('revisionNo', sql.Int, revisionNo)
+        .input('key', sql.Char(36), crypto.randomUUID()).input('actorId', sql.Int, Number(actorRow.id))
+        .input('reviewId', sql.BigInt, revisionId).input('reviewVersion', sql.Int, version)
+        .query(`INSERT INTO registrar_retake_referrals
+          (annual_enrollment_id, revision_no, intake_kind_snapshot, evaluation_reference,
+            transferee_review_revision_id, transferee_review_version, idempotency_key, created_by)
+          VALUES (@annualId, @revisionNo, 'transferee', 'Approved previous-school review',
+            @reviewId, @reviewVersion, @key, @actorId)`);
+      referralId = dbId(inserted, 'Transferee retake referral');
+    }
+
+    for (const item of normalized) {
+      const retained = existingItems.get(item.sourceItemKey);
+      if (retained?.retained) continue;
+      let itemKeyId = retained?.itemKeyId;
+      if (!itemKeyId) {
+        const candidates = historicalItems.get(item.sourceItemKey) || [];
+        const exact = candidates.filter((candidate) => candidate.subjectName === item.subjectName
+          && candidate.targetTerm === item.targetTerm);
+        const postedSnapshot = candidates.find((candidate) => candidate.hasPostedCharge);
+        const reusable = exact.find((candidate) => candidate.hasPostedCharge)
+          || exact[0]
+          || postedSnapshot
+          || candidates.find((candidate) => !candidate.hasPostedCharge);
+        if (reusable) {
+          itemKeyId = reusable.itemKeyId;
+          if (reusable.hasPostedCharge) {
+            // A charged source item keeps its reviewed Finance snapshot and item
+            // identity. A later grade review cannot mint a second charge key.
+            item.subjectName = reusable.subjectName;
+            item.targetTerm = reusable.targetTerm;
+          }
+        }
+      }
+      if (!itemKeyId) {
+        const keyResult = await tx.request().input('annualId', sql.Int, Number(annual.id))
+          .input('key', sql.Char(36), crypto.randomUUID())
+          .query('INSERT INTO registrar_retake_item_keys (annual_enrollment_id, idempotency_key) VALUES (@annualId, @key)');
+        itemKeyId = dbId(keyResult, 'Retake item key');
+      }
+      await tx.request().input('referralId', sql.BigInt, referralId).input('annualId', sql.Int, Number(annual.id))
+        .input('itemKeyId', sql.BigInt, itemKeyId).input('subjectName', sql.NVarChar(120), item.subjectName)
+        .input('targetTerm', sql.TinyInt, item.targetTerm).input('sourceItemKey', sql.Char(36), item.sourceItemKey)
+        .query(`INSERT INTO registrar_retake_referral_items
+          (referral_id, annual_enrollment_id, item_key_id, subject_name, target_term_number,
+            finance_explanation, transferee_review_item_key)
+          VALUES (@referralId, @annualId, @itemKeyId, @subjectName, @targetTerm,
+            'Registrar referral from approved transfer review', @sourceItemKey)`);
+    }
+    await referralEvent(tx, referralId, actorRow.id, current?.status === 'draft' ? 'reference_updated' : 'created', {
+      annualEnrollmentId: Number(annual.id), revisionNo, reviewVersion: version, itemCount: normalized.length
+    });
+    await audit(tx, actorRow, 'registrar.transferee_retake_referral_prepared', 'registrar_retake_referral', referralId, {
+      annualEnrollmentId: Number(annual.id), revisionNo, reviewVersion: version, itemCount: normalized.length
+    });
+    return { referralId, revisionNo, itemCount: normalized.length, alreadyPrepared: false };
+  }
+
   async function finalize(actorInput, referralInput) {
     const referralId = validId(referralInput, 'referral', true);
     return transact(async (tx) => {
       const actorRow = await actor({ request: () => tx.request() }, actorInput, ['registrar'], 'Only the Registrar can finalize retake referrals.');
       const { referral, annual } = await requireDraft(tx, referralId, actorRow.id);
+      await validateTransfereeReviewBinding(tx, referral, annual);
       const items = await tx.request().input('referralId', sql.BigInt, referralId)
         .query(`SELECT id, target_term_number FROM registrar_retake_referral_items
           WHERE referral_id = @referralId ORDER BY id FOR UPDATE`);
@@ -778,7 +988,7 @@ function createRetakeReferralService({
 
   return {
     listTargets, listTargetTerms, listTargetSubjects, listReferralHistory, getReferral, createDraft, updateEvaluationReference, addItem, editItem, removeItem,
-    startCorrection, finalize, listFinanceQueue, getFinanceItem, previewFinanceDecision,
+    startCorrection, syncTransfereeAcademicReviewInTransaction, finalize, listFinanceQueue, getFinanceItem, previewFinanceDecision,
     financeDecisionInTransaction, RetakeReferralError
   };
 }

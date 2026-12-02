@@ -118,6 +118,12 @@ time, .tabular, .finance-balance-line strong { font-variant-numeric: tabular-num
 .pre-enrollment-error-summary p { margin: 0; }
 .pre-enrollment-error-summary ul { margin: 0.55rem 0 0; padding-left: 1.25rem; }
 .pre-enrollment-error-summary a { color: var(--danger); font-weight: 700; text-decoration: underline; text-underline-offset: 0.12em; }
+.pre-enrollment-error-summary__count { color: var(--danger); font-weight: 650; }
+.pre-enrollment-error-summary__first { width: fit-content; }
+.pre-enrollment-error-summary__details { margin-top: 0.15rem; }
+.pre-enrollment-error-summary__details > summary { min-height: 44px; display: flex; align-items: center; width: fit-content; padding: 0.25rem 0; cursor: pointer; font-weight: 700; text-decoration: underline; text-underline-offset: 0.12em; }
+.pre-enrollment-error-summary__details ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.1rem 1.25rem; }
+.pre-enrollment-discard-form { display: inline-flex; }
 .empty-state { padding: 1rem; margin: 0; color: var(--muted); background: #f7f9f9; border: 1px dashed var(--line-strong); border-radius: var(--radius-control); }
 .status-chip, .record-status, .account-status, .finance-status { display: inline-flex; align-items: center; padding: 0.18rem 0.55rem; color: var(--ink-soft); background: var(--surface-soft); border-radius: 999px; font-size: 0.75rem; font-weight: 700; text-transform: capitalize; }
 .status-chip--good, .record-status--active, .record-status--valid, .account-status--active, .finance-status--active { color: var(--success); background: var(--success-soft); }
@@ -2939,6 +2945,7 @@ body.finance-fee-action-dialog-open { overflow: hidden; }
   .pre-enrollment-filter-bar { grid-template-columns: minmax(0, 1fr); }
   .pre-enrollment-filter-bar > .button { width: 100%; }
   .pre-enrollment-form .pre-enrollment-receipt-groups { grid-template-columns: minmax(0, 1fr); gap: 0.35rem; }
+  .pre-enrollment-error-summary__details ul { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 520px) {
@@ -3861,4 +3868,33 @@ details > summary { min-height: 2.75rem; }
 @media (max-width: 420px) {
   .home-hero__copy { padding: 1.2rem; }
   .home-hero__identity { font-size: 1rem; }
+}
+
+.transferee-review-page, .transferee-review-page * { min-width: 0; }
+.transferee-review-page .transferee-review-provenance,
+.transferee-review-page .transferee-review-provenance-form,
+.transferee-review-page .transferee-review-main-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; }
+.transferee-review-page .transferee-review-provenance { grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; }
+.transferee-review-provenance > div, .transferee-review-readonly-item,
+.transferee-review-item { overflow-wrap: anywhere; }
+.transferee-review-provenance dt, .transferee-review-readonly-item dt { color: var(--muted, #596579); font-size: 0.88rem; }
+.transferee-review-provenance dd, .transferee-review-readonly-item dd { margin: 0.15rem 0 0; font-weight: 600; }
+.transferee-review-items { display: grid; gap: 0.8rem; margin-block: 1rem; }
+.transferee-review-item, .transferee-review-readonly-item { padding: 1rem; border: 1px solid var(--border, #d7dde5); border-radius: 0.85rem; background: var(--surface, #fff); }
+.transferee-review-item h3, .transferee-review-readonly-item h3 { margin: 0 0 0.75rem; font-size: 1rem; }
+.transferee-review-item .field { margin: 0; }
+.transferee-review-next-step { margin-top: 0.7rem; padding-top: 0.6rem; border-top: 1px solid var(--border, #d7dde5); }
+.transferee-review-next-step summary { cursor: pointer; font-weight: 600; }
+.transferee-review-next-step summary span { color: var(--muted, #596579); font-weight: 400; }
+.transferee-review-next-step-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; padding-top: 0.75rem; }
+.transferee-review-readonly-list { display: grid; gap: 0.7rem; }
+.transferee-review-readonly-item dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin: 0; }
+.transferee-review-page [data-add-subject] { min-height: 44px; }
+@media (max-width: 600px) {
+  .transferee-review-page .transferee-review-provenance,
+  .transferee-review-page .transferee-review-provenance-form,
+  .transferee-review-page .transferee-review-main-fields,
+  .transferee-review-next-step-fields,
+  .transferee-review-readonly-item dl { grid-template-columns: minmax(0, 1fr); }
+  .transferee-review-item, .transferee-review-readonly-item { padding: 0.8rem; }
 }

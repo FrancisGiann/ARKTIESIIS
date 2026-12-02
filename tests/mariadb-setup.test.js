@@ -11,11 +11,11 @@ const { splitSqlStatements, readSqlFile, readForwardMigrations, validateAppliedV
   assert.match(statements[1], /\`semi;colon\`/);
 });
 
-test('MariaDB setup reads a v2.001 baseline and the numbered v2.002-v2.028 migrations', () => {
+test('MariaDB setup reads a v2.001 baseline and the numbered v2.002-v2.030 migrations', () => {
   const baseline = readSqlFile(path.resolve('database/mariadb/schema.sql'));
   assert.ok(baseline.some((statement) => /v2\.001/.test(statement)));
   const migrations = readForwardMigrations();
-  assert.deepEqual(migrations.map(({ version }) => version), Array.from({ length: 27 }, (_, index) => `v2.${String(index + 2).padStart(3, '0')}`));
+  assert.deepEqual(migrations.map(({ version }) => version), Array.from({ length: 29 }, (_, index) => `v2.${String(index + 2).padStart(3, '0')}`));
   assert.ok(migrations.every(({ statements }) => statements.length > 0));
   const wholePaper = migrations.find(({ version }) => version === 'v2.018');
   assert.equal(wholePaper.statements[0].match(/\bALTER\s+TABLE\s+student_term_clearances\b/gi)?.length, 1);
@@ -56,6 +56,11 @@ test('MariaDB setup reads a v2.001 baseline and the numbered v2.002-v2.028 migra
   assert.match(registrarHandoff.statements.join('\n'), /CREATE TABLE annual_registrar_handoff_events/i);
   assert.match(registrarHandoff.statements.join('\n'), /CREATE TABLE annual_entry_activations/i);
   assert.match(registrarHandoff.statements.join('\n'), /FOREIGN KEY \(entry_enrollment_id, annual_enrollment_id, student_id\)/i);
+  const transferee = migrations.find(({ version }) => version === 'v2.030');
+  assert.match(transferee.statements.join('\n'), /annual_intake_classification_events/i);
+  assert.match(transferee.statements.join('\n'), /transferee_academic_review_revisions/i);
+  assert.match(transferee.statements.join('\n'), /transferee_academic_review_items/i);
+  assert.match(transferee.statements.join('\n'), /IX_registrar_retake_referral_transferee_review/i);
   const restatement = migrations.find(({ version }) => version === 'v2.024');
   assert.equal(restatement.statements.filter((statement) => /^CREATE TRIGGER\b/i.test(statement)).length, 6);
   const exactTriggers = restatement.statements.filter((statement) => /^CREATE TRIGGER\b/i.test(statement));

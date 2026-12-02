@@ -700,6 +700,7 @@ function createAnnualStudentIntakeRouter({ getPool, sql, annualEnrollmentService
         title: 'Annual enrollment details', currentUser: req.authUser, csrfToken: ensureCsrfToken(req), record,
         preview, values, recoveredForm, todayManila: schoolLocalDate(), subjectTokens, tagToken: crypto.randomUUID(), departureToken: crypto.randomUUID(),
         error, notice: ['saved', 'administrationSaved', 'departureScheduled', 'departureRecorded', 'departureNeedsReview']
+          .concat(['transfereeCorrected'])
           .includes(req.query.notice) ? req.query.notice : null
       });
     } catch (loadError) {
@@ -717,16 +718,24 @@ function createAnnualStudentIntakeRouter({ getPool, sql, annualEnrollmentService
         throw new AnnualEnrollmentError('The paper-clearance prerequisite review is unavailable. Registrar handoff is blocked.', 503);
       }
       const record = await service.getAnnualManagementRecord(req.authUser.id, annualId);
-      const [checklist, financeReadiness, prerequisiteReview] = await Promise.all([
+      const [checklist, financeReadiness, prerequisiteReview, transfereeReviewBinding] = await Promise.all([
         checklistService.getStudentChecklist(req.authUser.id, record.parent.student_id),
         feeService.getAnnualEntryFinanceReadinessForRegistrar(req.authUser.id, annualId),
         record.parent.registrar_confirmation_id || record.parent.entry_activation_id
           ? Promise.resolve({ ready: true, kind: record.parent.entry_activation_id ? 'already_activated' : 'already_confirmed', terms: [], blockers: [], fingerprint: null })
-          : clearanceService.getAnnualPrerequisiteReview(req.authUser.id, annualId)
+          : clearanceService.getAnnualPrerequisiteReview(req.authUser.id, annualId),
+        record.parent.intake_kind === 'transferee'
+          ? (service.getTransfereeAcademicReviewBinding
+            ? service.getTransfereeAcademicReviewBinding(req.authUser.id, annualId)
+            : Promise.resolve({ required: true, approvedReview: null, latestReviewVersion: null }))
+          : Promise.resolve({ required: false, approvedReview: null, latestReviewVersion: null })
       ]);
       const handoffStatus = prerequisiteReview?.fingerprint && service.getRegistrarHandoffStatus
         ? await service.getRegistrarHandoffStatus(req.authUser.id, annualId, prerequisiteReview.fingerprint) : null;
-      const handoffMatchesPrerequisites = handoffStatus?.matchesPrerequisites === true;
+      const transfereeReviewReady = !transfereeReviewBinding?.required
+        || Boolean(transfereeReviewBinding.approvedReview
+          && Number(transfereeReviewBinding.latestReviewVersion) === Number(transfereeReviewBinding.approvedReview.version));
+      const handoffMatchesPrerequisites = handoffStatus?.matchesPrerequisites === true && transfereeReviewReady;
       const sourceOptions = prerequisiteReview?.kind === 'continuing_source' && !prerequisiteReview.sourceAnnualId
         ? await clearanceService.getContinuitySourceOptions(req.authUser.id, annualId) : null;
       const submittedKey = values.idempotencyKey || req.query?.idempotencyKey;
@@ -741,7 +750,9 @@ function createAnnualStudentIntakeRouter({ getPool, sql, annualEnrollmentService
           && INTAKE_IDEMPOTENCY_KEY.test(submittedSourceKey) ? submittedSourceKey : crypto.randomUUID() },
         sourceReviewRecovery: buildSourceReviewRecovery(sourceReviewValues, sourceOptions, prerequisiteReview),
         confirmationComplete: Boolean(record.parent.registrar_confirmation_id),
-        entryActivated: Boolean(record.parent.entry_activation_id), handoffMatchesPrerequisites, handoffStatus
+        entryActivated: Boolean(record.parent.entry_activation_id), handoffMatchesPrerequisites, handoffStatus,
+        transfereeReviewBinding, transfereeReviewReady,
+        handoffReady: Boolean(prerequisiteReview?.ready && transfereeReviewReady)
       });
     } catch (loadError) {
       if (loadError instanceof TermClearanceSummaryUnavailableError) {
@@ -752,7 +763,8 @@ function createAnnualStudentIntakeRouter({ getPool, sql, annualEnrollmentService
           prerequisiteReview: null, sourceOptions: null,
           values: { idempotencyKey: crypto.randomUUID(), sourceBindingIdempotencyKey: crypto.randomUUID() },
           sourceReviewRecovery: buildSourceReviewRecovery(sourceReviewValues),
-          confirmationComplete: false, entryActivated: false, handoffMatchesPrerequisites: false, handoffStatus: null
+          confirmationComplete: false, entryActivated: false, handoffMatchesPrerequisites: false, handoffStatus: null,
+          transfereeReviewBinding: null, transfereeReviewReady: false, handoffReady: false
         });
       }
       if (loadError instanceof AnnualEnrollmentError || loadError instanceof AnnualFinanceError || loadError instanceof PhysicalChecklistError || loadError instanceof TermClearanceError) {
@@ -763,7 +775,8 @@ function createAnnualStudentIntakeRouter({ getPool, sql, annualEnrollmentService
           prerequisiteReview: null, sourceOptions: null,
           values: { idempotencyKey: crypto.randomUUID(), sourceBindingIdempotencyKey: crypto.randomUUID() },
           sourceReviewRecovery: buildSourceReviewRecovery(sourceReviewValues),
-          confirmationComplete: false, entryActivated: false, handoffMatchesPrerequisites: false, handoffStatus: null
+          confirmationComplete: false, entryActivated: false, handoffMatchesPrerequisites: false, handoffStatus: null,
+          transfereeReviewBinding: null, transfereeReviewReady: false, handoffReady: false
         });
       }
       const incidentId = crypto.randomUUID();
@@ -856,6 +869,23 @@ function createAnnualStudentIntakeRouter({ getPool, sql, annualEnrollmentService
     }
   });
   router.get('/:annualId/manage', (req, res) => renderManagement(req, res, req.params.annualId));
+  router.post('/:annualId/transferee-classification', async (req, res) => {
+    if (!hasValidCsrfToken(req)) return res.status(403).render('error', {
+      title: 'Forbidden', message: 'The form session expired. Reload the page and try again.'
+    });
+    try {
+      if (typeof service.correctAnnualNewIntakeToTransferee !== 'function') {
+        throw new AnnualEnrollmentError('Transferee classification correction is unavailable.', 503);
+      }
+      await service.correctAnnualNewIntakeToTransferee(req.authUser.id, req.params.annualId, { reason: req.body?.reason });
+      return res.redirect(303, `/registrar/intake/${encodeURIComponent(req.params.annualId)}/transferee-review?notice=classification_corrected`);
+    } catch (error) {
+      if (error instanceof AnnualEnrollmentError) return renderManagement(req, res, req.params.annualId, {
+        status: error.status, error: error.message, values: req.body || {}
+      });
+      return res.status(503).render('error', { title: 'Transferee correction unavailable', message: 'The annual intake classification could not be corrected.' });
+    }
+  });
   router.post('/:annualId/administration-details', async (req, res) => {
     if (!hasValidCsrfToken(req)) return res.status(403).render('error', { title: 'Forbidden', message: 'The form session expired. Reload the page and try again.' });
     try {

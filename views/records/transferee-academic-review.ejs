@@ -1,0 +1,103 @@
+<%- include('../partials/head', { title }) %>
+<main class="page-shell dashboard-page admin-page records-page transferee-review-page" id="main-content">
+  <a class="context-back" href="<%= data.actorRole === 'database_admin' ? `/registrar/records/students/${data.annual.student_id}` : `/registrar/intake/${encodeURIComponent(annualId)}/manage` %>" aria-label="Back to annual enrollment" title="Back to annual enrollment">&#8592;</a>
+  <header class="dashboard-heading">
+    <div><h1>Previous-school review</h1><p><%= data.annual.student_name %> · <%= data.annual.school_year %> · <%= data.annual.grade_level %></p></div>
+    <% if (data.latest?.id) { %><p class="status-pill">Revision <%= data.latest.version %> · <%= data.latest.status === 'approved' ? 'Approved' : 'Draft' %></p><% } %>
+  </header>
+  <% if (notice) { %><p class="form-success" role="status"><%= notice %></p><% } %>
+  <% if (error) { %><p class="form-alert" role="alert" tabindex="-1"><%= error %></p><% } %>
+  <% const retakeReferral = data.latest?.retakeReferral; %>
+  <% if (data.actorRole === 'registrar' && retakeReferral) { %>
+    <p><a class="button button--secondary" href="/registrar/retake-referrals/<%= retakeReferral.id %>"><%= retakeReferral.status === 'draft' ? 'Open retake referral draft' : 'Open retake referral' %></a></p>
+  <% } %>
+  <p class="notice-panel">Enter each subject as shown on the official record. If it lists only a grade, choose the result under Registrar judgment using school policy. These results stay separate from current grades.</p>
+
+  <% if (data.readOnly) { %>
+    <section class="form-section transferee-review-source">
+      <h2>Official record</h2>
+      <dl class="transferee-review-provenance">
+        <div><dt>Previous school</dt><dd><%= data.latest?.sourceSchool || 'Not recorded' %></dd></div>
+        <div><dt>School year</dt><dd><%= data.latest?.sourceSchoolYear || 'Not recorded' %></dd></div>
+        <div><dt>Grade level</dt><dd><%= data.latest?.sourceGradeLevel || 'Not recorded' %></dd></div>
+        <div><dt>Term</dt><dd><%= data.latest?.sourceTerm || 'Not recorded' %></dd></div>
+      </dl>
+      <p><%= data.latest?.officialRecordComplete ? 'Official record marked complete.' : 'Official record not marked complete.' %></p>
+    </section>
+    <% if (data.latest?.items?.length) { %><section class="form-section"><h2>Subjects and results</h2><div class="transferee-review-readonly-list">
+      <% for (const item of data.latest.items) { const resultLabel = item.result === 'unresolved' ? 'Unresolved' : (item.result || '').replace('official_record:', 'Official · ').replace('registrar_judgment:', 'Registrar · ').replace(/_/g, ' '); %>
+        <article class="transferee-review-readonly-item"><h3><%= item.subjectName || 'Subject not recorded' %></h3><dl>
+          <div><dt>Final grade</dt><dd><%= item.finalGrade || 'Not recorded' %></dd></div>
+          <div><dt>Result</dt><dd><%= resultLabel || 'Unresolved' %></dd></div>
+          <% if (item.nextAction) { %><div><dt>Next step</dt><dd><%= item.nextAction === 'retake' ? `Retake · Term ${item.targetTermNumber}` : `No further action · ${item.noActionReason}` %></dd></div><% } %>
+        </dl></article>
+      <% } %></div></section><% } else { %><p class="muted-copy">No previous-school review has been saved.</p><% } %>
+  <% } else { %>
+    <% if (data.latest?.status === 'approved') { %><p class="form-success" role="status">This approved review is current. <a class="button button--primary" href="/registrar/intake/<%= encodeURIComponent(annualId) %>/review">Continue to enrollment review</a></p><% } %>
+    <form class="form-stack transferee-review-form" method="post" action="/registrar/intake/<%= encodeURIComponent(annualId) %>/transferee-review/draft" data-transferee-review-form>
+      <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+      <input type="hidden" name="expectedVersion" value="<%= expectedVersion %>">
+      <section class="form-section transferee-review-source">
+        <h2>Official record</h2>
+        <p>Enter this once for the record. Previous school and grade are prefilled from the paper intake when available.</p>
+        <div class="admin-form-grid transferee-review-provenance-form">
+          <div class="field"><label for="transferee-source-school">Previous school</label><input id="transferee-source-school" name="sourceSchool" maxlength="200" value="<%= values.sourceSchool || '' %>" required></div>
+          <div class="field"><label for="transferee-source-year">School year</label><input id="transferee-source-year" name="sourceSchoolYear" maxlength="20" value="<%= values.sourceSchoolYear || '' %>" required></div>
+          <div class="field"><label for="transferee-source-grade">Grade level</label><input id="transferee-source-grade" name="sourceGradeLevel" maxlength="80" value="<%= values.sourceGradeLevel || '' %>" required></div>
+          <div class="field"><label for="transferee-source-term">Term</label><input id="transferee-source-term" name="sourceTerm" maxlength="80" value="<%= values.sourceTerm || '' %>" placeholder="Annual or term shown" required></div>
+        </div>
+      </section>
+      <section class="form-section"><h2>Subjects and results</h2><p>Use the result shown on the record. If an outcome needs Registrar judgment, the final grade must also be recorded.</p>
+        <div class="transferee-review-items" data-review-items>
+          <% for (let index = 0; index < values.items.length; index += 1) { const item = values.items[index]; %>
+            <article class="transferee-review-item" data-review-item>
+              <h3>Subject <span data-row-number><%= index + 1 %></span></h3>
+              <input type="hidden" name="sourceItemKey" value="<%= item.sourceItemKey %>">
+              <div class="transferee-review-main-fields">
+                <div class="field"><label for="subject-name-<%= index %>">Subject</label><input id="subject-name-<%= index %>" name="subjectName" maxlength="120" value="<%= item.subjectName %>" data-subject></div>
+                <div class="field"><label for="final-grade-<%= index %>">Final grade</label><input id="final-grade-<%= index %>" name="finalGrade" maxlength="40" value="<%= item.finalGrade %>"></div>
+                <div class="field"><label for="result-<%= index %>">Result</label><select id="result-<%= index %>" name="result" data-result>
+                  <option value="" <%= !item.result ? 'selected' : '' %>>Choose result</option>
+                  <optgroup label="Official record">
+                    <% for (const [value, label] of [['official_record:passed','Passed'],['official_record:failed','Failed'],['official_record:incomplete','Incomplete'],['official_record:withdrawn','Withdrawn']]) { %><option value="<%= value %>" <%= item.result === value ? 'selected' : '' %>><%= label %></option><% } %>
+                  </optgroup>
+                  <optgroup label="Registrar judgment">
+                    <% for (const [value, label] of [['registrar_judgment:passed','Passed'],['registrar_judgment:failed','Failed'],['registrar_judgment:incomplete','Incomplete'],['registrar_judgment:withdrawn','Withdrawn']]) { %><option value="<%= value %>" <%= item.result === value ? 'selected' : '' %>><%= label %></option><% } %>
+                  </optgroup>
+                  <option value="unresolved" <%= item.result === 'unresolved' ? 'selected' : '' %>>Unresolved</option>
+                </select></div>
+              </div>
+              <details class="transferee-review-next-step" data-next-step <%= item.result && /:(failed|incomplete|withdrawn)$/.test(item.result) ? 'open' : '' %>>
+                <summary>Next step <span>(for Failed, Incomplete, or Withdrawn)</span></summary>
+                <div class="transferee-review-next-step-fields">
+                  <div class="field"><label for="next-action-<%= index %>">Decision</label><select id="next-action-<%= index %>" name="nextAction" data-next-action>
+                    <option value="" <%= !item.nextAction ? 'selected' : '' %>>Choose next step</option>
+                    <option value="retake" <%= item.nextAction === 'retake' ? 'selected' : '' %>>Retake</option>
+                    <option value="no_further_action" <%= item.nextAction === 'no_further_action' ? 'selected' : '' %>>No further action</option>
+                  </select></div>
+                  <div class="field" data-retake-term><label for="target-term-<%= index %>">Target term</label><select id="target-term-<%= index %>" name="targetTermNumber">
+                    <option value="" <%= !item.targetTermNumber ? 'selected' : '' %>>Choose term</option><% for (const term of termOptions) { %><option value="<%= term %>" <%= String(item.targetTermNumber) === String(term) ? 'selected' : '' %>>Term <%= term %></option><% } %>
+                  </select></div>
+                  <div class="field" data-no-action-reason><label for="no-action-reason-<%= index %>">Short reason</label><input id="no-action-reason-<%= index %>" name="noActionReason" maxlength="300" value="<%= item.noActionReason %>"></div>
+                </div>
+              </details>
+            </article>
+          <% } %>
+        </div>
+        <button class="button button--secondary" type="button" data-add-subject hidden>Add subject</button>
+        <noscript><button class="button button--secondary" type="submit" name="action" value="add_subject" formnovalidate>Add subject</button></noscript>
+      </section>
+      <section class="form-section"><label class="field field--check"><input type="checkbox" name="officialRecordComplete" value="1" <%= values.officialRecordComplete ? 'checked' : '' %>><span>I have reviewed the complete official record.</span></label></section>
+      <div class="form-actions">
+        <button class="button button--secondary" type="submit" formaction="/registrar/intake/<%= encodeURIComponent(annualId) %>/transferee-review/draft" name="action" value="save_draft" formnovalidate>Save draft</button>
+        <button class="button button--primary" type="submit" formaction="/registrar/intake/<%= encodeURIComponent(annualId) %>/transferee-review/approve" name="action" value="approve">Approve review</button>
+      </div>
+    </form>
+  <% } %>
+
+  <% if (data.history?.length > 1) { %><details class="form-section transferee-review-history"><summary>Review history</summary><ul>
+    <% for (const revision of data.history) { %><li>Revision <%= revision.review_version %> · <%= revision.review_status === 'approved' ? 'Approved' : 'Draft' %> · <%= revision.review_status === 'approved' ? [revision.approver_first_name, revision.approver_last_name].filter(Boolean).join(' ') : [revision.creator_first_name, revision.creator_last_name].filter(Boolean).join(' ') %></li><% } %>
+  </ul></details><% } %>
+</main>
+<script src="/js/transferee-academic-review.js" defer></script>
+<%- include('../partials/foot') %>

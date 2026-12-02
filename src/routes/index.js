@@ -61,6 +61,8 @@ const { createReadmissionRouter } = require('./readmissions');
 const { createReadmissionService } = require('../services/readmissionService');
 const { createRetakeReferralService } = require('../services/retakeReferralService');
 const { createRegistrarRetakeReferralRouter } = require('./retakeReferrals');
+const { createTransfereeAcademicReviewRouter } = require('./transfereeAcademicReview');
+const { createTransfereeAcademicReviewService } = require('../services/transfereeAcademicReviewService');
 const { createAccountRouter, createEmailConfirmationRouter } = require('./account');
 
 const credentialError = 'Invalid email or password.';
@@ -130,6 +132,9 @@ function createRouter({ getPool = defaultGetPool, sql = defaultSql, environment 
   const preEnrollmentsService = preEnrollmentService || createPreEnrollmentService({ getPool, sql });
   const readmissionsService = readmissionService || createReadmissionService({ getPool, sql });
   const retakeReferralsService = retakeReferralService || createRetakeReferralService({ getPool, sql });
+  const transfereeAcademicReviewsService = createTransfereeAcademicReviewService({
+    getPool, sql, retakeReferralService: retakeReferralsService
+  });
   const studentDocumentRequests = documentRequestService || createStudentDocumentRequestService({ getPool, sql });
   const studentDocumentClearance = documentClearanceService || createStudentDocumentFinanceClearanceService({ getPool, sql });
   const registrarGradeOverview = gradeOverviewService || createRegistrarGradeOverviewService({ getPool, sql });
@@ -263,6 +268,8 @@ function createRouter({ getPool = defaultGetPool, sql = defaultSql, environment 
     getPool, sql, annualEnrollmentService: annualEnrollmentsService, annualFinanceService: annualFinancesService,
     termClearanceService: termClearancesService
   }));
+  router.use('/registrar/intake', requireAuth, requireRole('registrar', 'database_admin'),
+    createTransfereeAcademicReviewRouter({ transfereeAcademicReviewService: transfereeAcademicReviewsService }));
   router.use('/registrar/intake', requireAuth, requireRole('registrar'), createAnnualStudentIntakeRouter({
     getPool, sql, annualEnrollmentService: annualEnrollmentsService,
     annualFinanceService: annualFinancesService, physicalChecklistService: physicalChecklistsService,

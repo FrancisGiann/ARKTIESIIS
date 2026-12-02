@@ -12,7 +12,28 @@
   <% if (notice === 'departureScheduled') { %><p class="form-success" role="status">The departure was scheduled. Affected placements remain unchanged until its effective date.</p><% } %>
   <% if (notice === 'departureRecorded') { %><p class="form-success" role="status">The dated departure was applied. Finance reviews affected charges separately.</p><% } %>
   <% if (notice === 'departureNeedsReview') { %><p class="form-alert" role="status">The saved departure needs Registrar review. This scheduled departure did not change placement statuses.</p><% } %>
+  <% if (notice === 'transfereeCorrected') { %><p class="form-success" role="status">The pending intake is now classified as a transferee. Continue with the previous-school academic review.</p><% } %>
   <% if (error) { %><p class="form-alert" role="alert"><%= error %></p><% } %>
+
+  <% if (record.parent.intake_kind === 'transferee') { %>
+    <section class="notice-panel" aria-labelledby="transferee-academic-review-entry">
+      <h2 id="transferee-academic-review-entry">Previous-school academic review</h2>
+      <p>Registrar approval of the complete official subject record is required before the Finance handoff.</p>
+      <a class="button button--primary" href="/registrar/intake/<%= record.parent.annual_enrollment_id %>/transferee-review">Open previous-school review</a>
+    </section>
+  <% } else if (record.parent.intake_kind === 'new' && record.parent.intake_status === 'pending'
+      && record.parent.source_applicant_kind === 'new' && !record.parent.transferee_classification_event_id
+      && !record.parent.registrar_confirmation_id && !record.parent.entry_activation_id) { %>
+    <section class="notice-panel" aria-labelledby="transferee-classification-correction">
+      <h2 id="transferee-classification-correction">Correct intake classification</h2>
+      <p>Use this only when the saved New intake should be a transferee. The original paper classification stays in history.</p>
+      <form class="form-stack" method="post" action="/registrar/intake/<%= record.parent.annual_enrollment_id %>/transferee-classification">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <div class="field"><label for="transferee-correction-reason">Short reason</label><textarea id="transferee-correction-reason" name="reason" maxlength="500" required><%= values.reason || '' %></textarea></div>
+        <button class="button button--secondary" type="submit">Correct to transferee</button>
+      </form>
+    </section>
+  <% } %>
 
   <section class="admin-section" aria-labelledby="annual-terms-title">
     <div class="admin-section__heading"><div><h2 id="annual-terms-title">Term placements</h2><p>A saved Registrar handoff and Finance assessment plus full exact entry-term DP activate the entry placement automatically. Later sections can be assigned and activated when ready; Finance records payments and clearance separately.</p></div></div>
