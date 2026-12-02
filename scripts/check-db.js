@@ -154,11 +154,11 @@ const REQUIRED_CONSTRAINTS = Object.freeze([
   { tableName: 'registrar_retake_referrals', constraintName: 'CK_registrar_retake_referral_transferee_review', type: 'CHECK', clauseIncludes: 'transferee_review_revision_id' },
   { tableName: 'annual_enrollments', constraintName: 'CK_annual_enrollment_intake_kind', type: 'CHECK', clauseIncludes: 'readmission' },
   { tableName: 'annual_registrar_confirmations', constraintName: 'CK_annual_registrar_confirmation_entry_dp_state', type: 'CHECK', clauseIncludes: 'zero_due' },
-  { tableName: 'annual_registrar_handoff_events', constraintName: 'CK_annual_registrar_handoff_actor_role', type: 'CHECK', clauseIncludes: 'registrar' },
-  { tableName: 'annual_registrar_handoff_events', constraintName: 'CK_annual_registrar_handoff_status', type: 'CHECK', clauseIncludes: 'retry_required' },
-  { tableName: 'annual_entry_activations', constraintName: 'CK_annual_entry_activation_dp_state', type: 'CHECK', clauseIncludes: 'zero_due' },
-  { tableName: 'annual_entry_activations', constraintName: 'CK_annual_entry_activation_trigger', type: 'CHECK', clauseIncludes: 'finance_commit' },
-  { tableName: 'annual_entry_activations', constraintName: 'CK_annual_entry_activation_actor_role', type: 'CHECK', clauseIncludes: 'database_admin' },
+  { tableName: 'annual_registrar_handoff_events', constraintName: 'CK_annual_registrar_handoff_actor_role', inlineName: 'handed_off_by_role', type: 'CHECK', clauseIncludes: 'registrar' },
+  { tableName: 'annual_registrar_handoff_events', constraintName: 'CK_annual_registrar_handoff_status', inlineName: 'activation_attempt_status', type: 'CHECK', clauseIncludes: 'retry_required' },
+  { tableName: 'annual_entry_activations', constraintName: 'CK_annual_entry_activation_dp_state', inlineName: 'entry_dp_state', type: 'CHECK', clauseIncludes: 'zero_due' },
+  { tableName: 'annual_entry_activations', constraintName: 'CK_annual_entry_activation_trigger', inlineName: 'activation_trigger', type: 'CHECK', clauseIncludes: 'finance_commit' },
+  { tableName: 'annual_entry_activations', constraintName: 'CK_annual_entry_activation_actor_role', inlineName: 'activated_by_role', type: 'CHECK', clauseIncludes: 'database_admin' },
   { tableName: 'finance_departure_cutoff_reviews', constraintName: 'CK_finance_departure_cutoff_installment', type: 'CHECK', clauseIncludes: 'last_payable_installment' },
   { tableName: 'finance_departure_charge_reviews', constraintName: 'CK_finance_departure_charge_review_result', type: 'CHECK', clauseIncludes: 'reviewed_reduction_amount' },
   { tableName: 'finance_departure_cases', constraintName: 'CK_finance_departure_application_status', type: 'CHECK', clauseIncludes: 'legacy_applied' },
@@ -486,10 +486,15 @@ async function checkDatabase({ getDatabasePool = getPool, closeDatabasePool = cl
     const columns = new Set((columnResult.recordset || []).map(({ tableName, columnName }) => `${tableName}.${columnName}`));
 
     const constraintRequest = pool.request();
-    const constraintPairs = REQUIRED_CONSTRAINTS.map(({ tableName, constraintName }, index) => {
+    const constraintPairs = REQUIRED_CONSTRAINTS.map(({ tableName, constraintName, inlineName }, index) => {
       constraintRequest.input(`constraintTable${index}`, sql.VarChar(100), tableName);
       constraintRequest.input(`constraintName${index}`, sql.VarChar(100), constraintName);
-      return `(constraints.table_name = @constraintTable${index} AND constraints.constraint_name = @constraintName${index})`;
+      const names = [`@constraintName${index}`];
+      if (inlineName) {
+        constraintRequest.input(`constraintInlineName${index}`, sql.VarChar(100), inlineName);
+        names.push(`@constraintInlineName${index}`);
+      }
+      return `(constraints.table_name = @constraintTable${index} AND constraints.constraint_name IN (${names.join(', ')}))`;
     });
     const constraintResult = await constraintRequest.query(`SELECT constraints.table_name AS tableName,
         constraints.constraint_name AS constraintName, constraints.constraint_type AS constraintType,
@@ -525,7 +530,8 @@ async function checkDatabase({ getDatabasePool = getPool, closeDatabasePool = cl
     const constraints = new Map((constraintResult.recordset || []).map((row) => [`${row.tableName}.${row.constraintName}`, row]));
     const indexes = new Map((indexResult.recordset || []).map((row) => [`${row.tableName}.${row.indexName}`, row]));
     const missingConstraints = REQUIRED_CONSTRAINTS.filter((expected) => {
-      const actual = constraints.get(`${expected.tableName}.${expected.constraintName}`);
+      const actual = constraints.get(`${expected.tableName}.${expected.constraintName}`)
+        || (expected.inlineName && constraints.get(`${expected.tableName}.${expected.inlineName}`));
       return !actual || String(actual.constraintType).toUpperCase() !== expected.type
         || (expected.clauseIncludes && !String(actual.checkClause || '').toLowerCase().includes(expected.clauseIncludes));
     }).map(({ tableName, constraintName }) => `constraint ${tableName}.${constraintName}`);

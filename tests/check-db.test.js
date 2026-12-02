@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const env = require('../src/config/environment');
 const { REQUIRED_OBJECTS, REQUIRED_COLUMNS, REQUIRED_CONSTRAINTS, REQUIRED_INDEXES, REQUIRED_FOREIGN_KEYS, EXPECTED_VERSIONS, checkDatabase } = require('../scripts/check-db');
 
-function checkHarness({ databaseName = env.database.database, missingObject = null, missingColumn = null, missingConstraint = null,
+function checkHarness({ databaseName = env.database.database, missingObject = null, missingColumn = null, missingConstraint = null, inlineMariaDbChecks = false,
   invalidRoleConstraint = false, missingIndex = null, wrongIndexUniqueness = null, missingForeignKey = false, failAt = null } = {}) {
   const state = { queries: [], logs: [], errors: [], closed: 0 };
   let queryCount = 0;
@@ -24,8 +24,8 @@ function checkHarness({ databaseName = env.database.database, missingObject = nu
           .map((columnName) => ({ tableName, columnName }))) };
         if (statement.includes('information_schema.table_constraints')) return { recordset: REQUIRED_CONSTRAINTS
           .filter(({ tableName, constraintName }) => `${tableName}.${constraintName}` !== missingConstraint)
-          .map(({ tableName, constraintName, type, clauseIncludes }) => ({
-            tableName, constraintName, constraintType: type,
+          .map(({ tableName, constraintName, inlineName, type, clauseIncludes }) => ({
+            tableName, constraintName: inlineMariaDbChecks && inlineName ? inlineName : constraintName, constraintType: type,
             checkClause: invalidRoleConstraint && constraintName === 'CK_users_role'
               ? "role IN ('database_admin','registrar','teacher','finance','student')"
               : clauseIncludes || 'valid constraint'
@@ -74,6 +74,16 @@ test('MariaDB database check verifies migration versions, required tables, views
   assert.ok(state.queries.some((statement) => statement.includes('information_schema.tables')));
   assert.ok(state.queries.some((statement) => statement.includes('information_schema.columns')));
   assert.ok(state.queries.every((statement) => !/\b(?:DB_NAME|OBJECT_ID|dbo\.|sys\.tables|TRIGGER)\b/i.test(statement)));
+});
+
+test('MariaDB database check accepts generated names for migration 028 inline CHECK constraints', async () => {
+  const state = await runCheck({ inlineMariaDbChecks: true });
+  assert.equal(state.exitCode, undefined);
+  assert.equal(state.errors.length, 0);
+  const missing = 'annual_entry_activations.CK_annual_entry_activation_trigger';
+  const incomplete = await runCheck({ inlineMariaDbChecks: true, missingConstraint: missing });
+  assert.equal(incomplete.exitCode, 1);
+  assert.ok(incomplete.errors[0].includes(missing));
 });
 
 test('MariaDB database check reports mismatched DB_NAME without exposing connection details', async () => {
