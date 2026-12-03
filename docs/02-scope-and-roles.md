@@ -32,7 +32,8 @@ New applicants and continuing students use the school's required paper form. A l
 - Enrollment and academic history.
 - Create and update student profiles, enrollment history, the subject catalog, subject assignments, and class schedules. Registrars can add an LRN to a legacy profile when blank; only database administrators can change a recorded LRN.
 - Review and approve teacher submissions from the corrected SSHS E-Class Record, matched by LRN to the teacher's current class assignment, student enrollment, and subject assignment. Only approval writes grades.
-- Create and revoke term-specific teacher assignments and review, approve, request corrections for, or reject submitted grade workbooks.
+- Create, revoke, and copy teacher assignments between academic terms after preview; review, approve, request corrections for, or reject submitted grade workbooks.
+- Review transferee prior-school subjects manually; optional grade-based starter titles are editable demo examples and never decide grades or outcomes.
 - Student master list.
 - Deactivate linked student login accounts without archiving the student master record.
 - Review new, continuing, transferee, and readmitted intake profile, paper source, documents, academic placement, and voucher. Save pending intake and a private pending e-form; Finance owns assessment, optional fee choices, and payment. Show only safe Finance/DP readiness before final confirmation; returning students keep their linked profile and login.

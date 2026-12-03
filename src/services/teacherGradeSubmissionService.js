@@ -1,14 +1,17 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { getPool: defaultGetPool, sql: defaultSql } = require('../config/database');
+const { getPool: defaultGetPool, sql: defaultSql, isDuplicateKeyError } = require('../config/database');
 const defaultEnvironment = require('../config/environment');
+const { StudentRecordsError, validateSection } = require('./studentRecordsService');
 
 const ID_PATTERN = /^\d{1,10}$/;
 const UUID_PATTERN = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const MAX_WORKBOOK_BYTES = 5 * 1024 * 1024;
 const STAGING_TTL_MS = 30 * 60 * 1000;
+const MAX_TERM_COPY_ASSIGNMENTS = 300;
+const MAX_TERM_COPY_SECTIONS = 100;
 
 class TeacherGradeSubmissionError extends Error {
   constructor(message, status = 400) {
@@ -27,6 +30,12 @@ function normalizeId(value) {
 
 function normalizeUuid(value) {
   return typeof value === 'string' && UUID_PATTERN.test(value) ? value.toLowerCase() : null;
+}
+
+function comparableGradeLevel(value) {
+  const text = typeof value === 'string' ? value.trim().toLocaleLowerCase() : '';
+  const match = text.match(/^(?:grade\s*|g\s*)?(\d{1,2})(?:st|nd|rd|th)?$/);
+  return match ? `grade ${Number(match[1])}` : text;
 }
 
 function cleanFilename(value) {
@@ -95,11 +104,11 @@ function createTeacherGradeSubmissionService({
     return actor.recordset[0];
   }
 
-  async function writeAudit(transaction, { actorId, action, entityId, details }) {
+  async function writeAudit(transaction, { actorId, action, entityType = 'teacher_grade_submission', entityId, details }) {
     await transaction.request()
       .input('actorId', sql.Int, actorId)
       .input('action', sql.NVarChar(100), action)
-      .input('entityType', sql.NVarChar(100), 'teacher_grade_submission')
+      .input('entityType', sql.NVarChar(100), entityType)
       .input('entityId', sql.NVarChar(100), String(entityId))
       .input('detailsJson', sql.NVarChar(sql.MAX), JSON.stringify(details))
       .query(`INSERT INTO audit_logs (user_id, action, entity_type, entity_id, details_json)
@@ -299,6 +308,341 @@ function createTeacherGradeSubmissionService({
       });
       return assignmentId;
     });
+  }
+
+  function normalizeTermCopyId(value, label) {
+    const id = normalizeId(value);
+    if (!id) throw new TeacherGradeSubmissionError(`Choose a valid ${label}.`);
+    return id;
+  }
+
+  function normalizeCopyField(input, key) {
+    const value = input?.[key];
+    return typeof value === 'string' ? value : '';
+  }
+
+  function termCopySnapshotToken(actorId, state) {
+    const payload = JSON.stringify({
+      sourceTerm: [state.sourceTerm.id, state.sourceTerm.school_year, state.sourceTerm.term],
+      destinationTerm: [state.destinationTerm.id, state.destinationTerm.school_year, state.destinationTerm.term],
+      sourceAssignments: state.sourceAssignments.map((row) => [
+        row.assignment_id, row.teacher_id, row.teacher_role, row.teacher_is_active,
+        row.academic_term_id, row.source_section_id, row.source_section_name, row.source_grade_level,
+        row.source_track, row.source_cluster, row.source_adviser, row.source_modality,
+        row.source_modular_subtype, row.subject_id, row.subject_code, row.subject_name
+      ]),
+      destinationSections: state.destinationSections.map((row) => [
+        row.id, row.name, row.grade_level, row.track, row.cluster, row.adviser, row.modality, row.modular_subtype
+      ]),
+      activeTeachers: state.teachers.map((row) => Number(row.id)).sort((left, right) => left - right),
+      destinationAssignments: state.destinationAssignments.map((row) => [row.section_id, row.subject_id, row.teacher_id]),
+      approvedContexts: state.approvedContexts.map((row) => [row.section_id, row.subject_id])
+    });
+    return crypto.createHmac('sha256', secret)
+      .update(`teacher-assignment-term-copy:${actorId}:${payload}`)
+      .digest('hex');
+  }
+
+  async function loadAssignmentCopyState(requestFactory, sourceTermId, destinationTermId, { lock = false } = {}) {
+    const lockClause = lock ? ' FOR UPDATE' : '';
+    const termsResult = await requestFactory().input('sourceTermId', sql.Int, sourceTermId)
+      .input('destinationTermId', sql.Int, destinationTermId)
+      .query(`SELECT id, school_year, term, is_current FROM academic_terms
+        WHERE id IN (@sourceTermId, @destinationTermId) ORDER BY id${lockClause}`);
+    const termsById = new Map((termsResult.recordset || []).map((term) => [Number(term.id), term]));
+    const sourceTerm = termsById.get(sourceTermId);
+    const destinationTerm = termsById.get(destinationTermId);
+    if (!sourceTerm || !destinationTerm) throw new TeacherGradeSubmissionError('Choose two existing academic terms.', 404);
+
+    const sourceResult = await requestFactory().input('sourceTermId', sql.Int, sourceTermId)
+      .query(`SELECT a.id AS assignment_id, a.teacher_id, a.academic_term_id,
+          sec.id AS source_section_id, sec.name AS source_section_name, sec.grade_level AS source_grade_level,
+          sec.cluster AS source_track, sec.strand AS source_cluster, sec.adviser AS source_adviser,
+          sec.modality AS source_modality, sec.modular_subtype AS source_modular_subtype,
+          sub.id AS subject_id, sub.subject_code, sub.subject_name,
+          teacher.role AS teacher_role, teacher.is_active AS teacher_is_active,
+          profile.first_name AS teacher_first_name, profile.last_name AS teacher_last_name
+        FROM teacher_assignments AS a
+        INNER JOIN sections AS sec ON sec.id = a.section_id AND sec.academic_term_id = a.academic_term_id
+        INNER JOIN subjects AS sub ON sub.id = a.subject_id
+        LEFT JOIN users AS teacher ON teacher.id = a.teacher_id
+        LEFT JOIN staff_profiles AS profile ON profile.user_id = a.teacher_id
+        WHERE a.academic_term_id = @sourceTermId AND a.is_active = 1
+        ORDER BY sec.grade_level, sec.name, sub.subject_code, a.id${lockClause}`);
+    const sourceAssignments = sourceResult.recordset || [];
+    if (sourceAssignments.length > MAX_TERM_COPY_ASSIGNMENTS) {
+      throw new TeacherGradeSubmissionError(`This term has more than ${MAX_TERM_COPY_ASSIGNMENTS} active assignments. Copy a smaller source term or contact the database administrator.`, 409);
+    }
+    const destinationSectionResult = await requestFactory().input('destinationTermId', sql.Int, destinationTermId)
+      .query(`SELECT id, name, grade_level, cluster AS track, strand AS cluster, adviser, modality, modular_subtype
+        FROM sections WHERE academic_term_id = @destinationTermId ORDER BY grade_level, name, id${lockClause}`);
+    const destinationSections = destinationSectionResult.recordset || [];
+    if (destinationSections.length > MAX_TERM_COPY_SECTIONS) {
+      throw new TeacherGradeSubmissionError(`The destination term has more than ${MAX_TERM_COPY_SECTIONS} sections. Narrow the destination term before copying assignments.`, 409);
+    }
+    const [teacherResult, destinationAssignmentResult, approvedResult] = await Promise.all([
+      requestFactory().query(`SELECT u.id, u.email, sp.first_name, sp.last_name
+        FROM users AS u INNER JOIN staff_profiles AS sp ON sp.user_id = u.id
+        WHERE u.role = 'teacher' AND u.is_active = 1 ORDER BY sp.last_name, sp.first_name${lockClause}`),
+      requestFactory().input('destinationTermId', sql.Int, destinationTermId).query(`SELECT section_id, subject_id, teacher_id
+        FROM teacher_assignments WHERE academic_term_id = @destinationTermId AND is_active = 1
+        ORDER BY section_id, subject_id, id${lockClause}`),
+      requestFactory().input('destinationTermId', sql.Int, destinationTermId).query(`SELECT a.section_id, a.subject_id, submission.id AS submission_id
+        FROM teacher_grade_submissions AS submission
+        INNER JOIN teacher_assignments AS a ON a.id = submission.assignment_id
+        WHERE a.academic_term_id = @destinationTermId AND submission.status = 'approved'
+        ORDER BY a.section_id, a.subject_id, submission.id${lockClause}`)
+    ]);
+    const approvedByContext = new Map();
+    for (const row of approvedResult.recordset || []) {
+      const key = `${Number(row.section_id)}:${Number(row.subject_id)}`;
+      if (!approvedByContext.has(key)) approvedByContext.set(key, { section_id: Number(row.section_id), subject_id: Number(row.subject_id) });
+    }
+    return {
+      sourceTerm, destinationTerm, sourceAssignments, destinationSections,
+      teachers: teacherResult.recordset || [],
+      destinationAssignments: destinationAssignmentResult.recordset || [],
+      approvedContexts: [...approvedByContext.values()]
+    };
+  }
+
+  function destinationSectionMatch(source, destinationSections) {
+    const normalize = (value) => String(value || '').trim().toLocaleLowerCase();
+    const matches = destinationSections.filter((section) => normalize(section.name) === normalize(source.source_section_name)
+      && comparableGradeLevel(section.grade_level) === comparableGradeLevel(source.source_grade_level));
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function groupAssignmentCopyPreview(state, snapshotToken) {
+    const groups = new Map();
+    const activeTeacherIds = new Set(state.teachers.map((teacher) => Number(teacher.id)));
+    const activeDestinationKeys = new Set(state.destinationAssignments.map((row) => `${Number(row.section_id)}:${Number(row.subject_id)}`));
+    const approvedDestinationKeys = new Set(state.approvedContexts.map((row) => `${Number(row.section_id)}:${Number(row.subject_id)}`));
+    for (const assignment of state.sourceAssignments) {
+      const key = Number(assignment.source_section_id);
+      if (!groups.has(key)) {
+        const matchedSection = destinationSectionMatch(assignment, state.destinationSections);
+        groups.set(key, {
+          sourceSectionId: key,
+          sourceSection: {
+            id: key, name: assignment.source_section_name, grade_level: assignment.source_grade_level,
+            track: assignment.source_track, cluster: assignment.source_cluster, adviser: assignment.source_adviser,
+            modality: assignment.source_modality, modular_subtype: assignment.source_modular_subtype
+          },
+          suggestedDestinationSectionId: matchedSection ? Number(matchedSection.id) : null,
+          assignments: []
+        });
+      }
+      groups.get(key).assignments.push({
+        id: Number(assignment.assignment_id), teacherId: Number(assignment.teacher_id),
+        teacherName: [assignment.teacher_last_name, assignment.teacher_first_name].filter(Boolean).join(', '),
+        teacherAvailable: activeTeacherIds.has(Number(assignment.teacher_id)),
+        subjectId: Number(assignment.subject_id), subjectCode: assignment.subject_code,
+        subjectName: assignment.subject_name,
+        destinationStatus: (() => {
+          const targetSectionId = groups.get(key).suggestedDestinationSectionId;
+          const contextKey = targetSectionId ? `${targetSectionId}:${Number(assignment.subject_id)}` : '';
+          return activeDestinationKeys.has(contextKey) ? 'active'
+            : approvedDestinationKeys.has(contextKey) ? 'approved' : '';
+        })()
+      });
+    }
+    return { sections: [...groups.values()], snapshotToken };
+  }
+
+  async function listAssignmentCopyOptions(actorId, filters = {}) {
+    const pool = await getPool();
+    await requireActor(pool.request(), actorId, ['registrar']);
+    const termResult = await pool.request().query(`SELECT id, school_year, term, is_current
+      FROM academic_terms ORDER BY is_current DESC, id DESC`);
+    const terms = termResult.recordset || [];
+    const sourceTermId = filters.sourceTermId ? normalizeTermCopyId(filters.sourceTermId, 'source term') : null;
+    const destinationTermId = filters.destinationTermId ? normalizeTermCopyId(filters.destinationTermId, 'destination term') : null;
+    if (sourceTermId && !terms.some((term) => Number(term.id) === sourceTermId)) throw new TeacherGradeSubmissionError('Choose an existing source academic term.', 404);
+    if (destinationTermId && !terms.some((term) => Number(term.id) === destinationTermId)) throw new TeacherGradeSubmissionError('Choose an existing destination academic term.', 404);
+    if (!sourceTermId || !destinationTermId) return { terms, sourceTermId, destinationTermId, preview: null };
+    if (sourceTermId === destinationTermId) throw new TeacherGradeSubmissionError('Choose two different academic terms.');
+    const state = await loadAssignmentCopyState(() => pool.request(), sourceTermId, destinationTermId);
+    const snapshotToken = termCopySnapshotToken(actorId, state);
+    return {
+      terms, sourceTermId, destinationTermId,
+      preview: {
+        ...groupAssignmentCopyPreview(state, snapshotToken),
+        sourceTerm: state.sourceTerm, destinationTerm: state.destinationTerm,
+        destinationSections: state.destinationSections, teachers: state.teachers,
+        assignmentCount: state.sourceAssignments.length
+      }
+    };
+  }
+
+  async function copyAssignmentsToTerm(actorId, input = {}) {
+    const sourceTermId = normalizeTermCopyId(input.sourceTermId, 'source term');
+    const destinationTermId = normalizeTermCopyId(input.destinationTermId, 'destination term');
+    const previewToken = normalizeCopyField(input, 'previewToken');
+    if (sourceTermId === destinationTermId) throw new TeacherGradeSubmissionError('Choose two different academic terms.');
+    if (!/^[0-9a-f]{64}$/i.test(previewToken)) throw new TeacherGradeSubmissionError('Reload the assignment preview before confirming the copy.', 409);
+    try {
+      return await runTransaction(async (transaction) => {
+        const actor = await requireActor(transaction.request(), actorId, ['registrar']);
+        const state = await loadAssignmentCopyState(() => transaction.request(), sourceTermId, destinationTermId, { lock: true });
+        const freshToken = termCopySnapshotToken(actor.id, state);
+        if (!crypto.timingSafeEqual(Buffer.from(previewToken, 'hex'), Buffer.from(freshToken, 'hex'))) {
+          throw new TeacherGradeSubmissionError('The source assignments or destination setup changed after preview. Review the updated term preview before confirming.', 409);
+        }
+
+        const sectionsById = new Map(state.destinationSections.map((section) => [Number(section.id), section]));
+        const sectionChoices = new Map();
+        for (const group of groupAssignmentCopyPreview(state, freshToken).sections) {
+          const sourceId = group.sourceSectionId;
+          const rawChoice = normalizeCopyField(input, `targetSection_${sourceId}`);
+          if (rawChoice === 'skip') {
+            sectionChoices.set(sourceId, { mode: 'skip' });
+          } else if (rawChoice === 'create') {
+            sectionChoices.set(sourceId, { mode: 'create', source: group.sourceSection });
+          } else {
+            const match = rawChoice.match(/^existing:(\d{1,10})$/);
+            const targetId = match ? normalizeId(match[1]) : null;
+            if (!targetId || !sectionsById.has(targetId)) throw new TeacherGradeSubmissionError('Choose a destination section from the selected term.');
+            const targetSection = sectionsById.get(targetId);
+            if (comparableGradeLevel(targetSection.grade_level) !== comparableGradeLevel(group.sourceSection.grade_level)) {
+              throw new TeacherGradeSubmissionError('Choose a destination section with the same grade level as the source section.');
+            }
+            sectionChoices.set(sourceId, { mode: 'existing', sectionId: targetId });
+          }
+        }
+
+        const activeTeachers = new Set(state.teachers.map((teacher) => Number(teacher.id)));
+        const activeDestinations = new Set(state.destinationAssignments.map((row) => `${Number(row.section_id)}:${Number(row.subject_id)}`));
+        const approvedDestinations = new Set(state.approvedContexts.map((row) => `${Number(row.section_id)}:${Number(row.subject_id)}`));
+        const plans = [];
+        const createSourceIds = new Set();
+        let skippedAssignments = 0;
+        for (const assignment of state.sourceAssignments) {
+          const sourceSectionId = Number(assignment.source_section_id);
+          const sectionChoice = sectionChoices.get(sourceSectionId);
+          const teacherInput = normalizeCopyField(input, `teacher_${assignment.assignment_id}`);
+          if (!sectionChoice) throw new TeacherGradeSubmissionError('Choose a destination action for each source section.');
+          if (sectionChoice.mode === 'skip') { skippedAssignments += 1; continue; }
+          const existingSectionId = sectionChoice.mode === 'existing' ? sectionChoice.sectionId : null;
+          const destinationContext = existingSectionId ? `${existingSectionId}:${Number(assignment.subject_id)}` : '';
+          if (activeDestinations.has(destinationContext)) {
+            plans.push({ assignment, sourceSectionId, sectionChoice, preserveStatus: 'active' });
+            continue;
+          }
+          if (approvedDestinations.has(destinationContext)) {
+            plans.push({ assignment, sourceSectionId, sectionChoice, preserveStatus: 'approved' });
+            continue;
+          }
+          if (teacherInput === 'skip') { skippedAssignments += 1; continue; }
+          if (!teacherInput) throw new TeacherGradeSubmissionError(`Choose an active teacher for ${assignment.subject_code}, or explicitly skip that assignment.`);
+          const teacherId = normalizeId(teacherInput);
+          if (!teacherId || !activeTeachers.has(teacherId)) {
+            throw new TeacherGradeSubmissionError(`Choose an active teacher for ${assignment.subject_code}, or skip that assignment.`, 409);
+          }
+          if (sectionChoice.mode === 'create') createSourceIds.add(sourceSectionId);
+          plans.push({ assignment, sourceSectionId, sectionChoice, teacherId });
+        }
+
+        const createdSectionIds = new Map();
+        for (const sourceSectionId of createSourceIds) {
+          let validated;
+          const program = normalizeCopyField(input, `createProgram_${sourceSectionId}`);
+          const programParts = program.split('::');
+          const track = programParts.length === 2 ? programParts[0] : '';
+          const cluster = programParts.length === 2 ? programParts[1] : '';
+          try {
+            validated = validateSection({
+              name: normalizeCopyField(input, `createName_${sourceSectionId}`),
+              gradeLevel: normalizeCopyField(input, `createGrade_${sourceSectionId}`),
+              academicTermId: String(destinationTermId),
+              track,
+              cluster,
+              adviser: normalizeCopyField(input, `createAdviser_${sourceSectionId}`),
+              modality: normalizeCopyField(input, `createModality_${sourceSectionId}`),
+              modularSubtype: normalizeCopyField(input, `createModularSubtype_${sourceSectionId}`)
+            });
+          } catch (error) {
+            if (error instanceof StudentRecordsError) throw new TeacherGradeSubmissionError(error.message, error.status);
+            throw error;
+          }
+          const sourceSection = sectionChoices.get(sourceSectionId).source;
+          if (comparableGradeLevel(validated.gradeLevel) !== comparableGradeLevel(sourceSection.grade_level)) {
+            throw new TeacherGradeSubmissionError('A created destination section must keep the source section grade level.', 409);
+          }
+          const duplicate = await transaction.request()
+            .input('termId', sql.Int, destinationTermId)
+            .input('name', sql.NVarChar(100), validated.name)
+            .query('SELECT id FROM sections WHERE academic_term_id = @termId AND name = @name FOR UPDATE');
+          if (duplicate.recordset?.length) throw new TeacherGradeSubmissionError(`Section “${validated.name}” already exists in the destination term. Choose it in the preview instead of creating another.`, 409);
+          const inserted = await transaction.request()
+            .input('termId', sql.Int, destinationTermId).input('name', sql.NVarChar(100), validated.name)
+            .input('gradeLevel', sql.NVarChar(50), validated.gradeLevel)
+            .input('track', sql.NVarChar(80), validated.cluster).input('cluster', sql.NVarChar(80), validated.strand)
+            .input('adviser', sql.NVarChar(160), validated.adviser).input('modality', sql.NVarChar(30), validated.modality)
+            .input('modularSubtype', sql.NVarChar(80), validated.modularSubtype)
+            .query(`INSERT INTO sections (name, grade_level, academic_term_id, cluster, strand, adviser, modality, modular_subtype)
+              VALUES (@name, @gradeLevel, @termId, @track, @cluster, @adviser, @modality, @modularSubtype)`);
+          const sectionId = Number(inserted.insertId);
+          if (!Number.isSafeInteger(sectionId) || sectionId < 1) throw new Error('Copied section insert returned no identifier.');
+          createdSectionIds.set(sourceSectionId, sectionId);
+          await writeAudit(transaction, {
+            actorId: actor.id, action: `${actor.role}.teacher_assignment_copy_section_created`,
+            entityType: 'section', entityId: sectionId,
+            details: { sourceTermId, destinationTermId, sourceSectionId, copiedAssignmentCount: plans.filter((plan) => plan.sourceSectionId === sourceSectionId).length }
+          });
+        }
+
+        const plannedContexts = new Set();
+        let copiedAssignments = 0;
+        let preservedActiveAssignments = 0;
+        let preservedApprovedContexts = 0;
+        for (const plan of plans) {
+          const targetSectionId = plan.sectionChoice.mode === 'create'
+            ? createdSectionIds.get(plan.sourceSectionId) : plan.sectionChoice.sectionId;
+          if (!targetSectionId) { skippedAssignments += 1; continue; }
+          const contextKey = `${targetSectionId}:${Number(plan.assignment.subject_id)}`;
+          if (plannedContexts.has(contextKey)) {
+            throw new TeacherGradeSubmissionError('Two selected source classes would create the same destination subject assignment. Choose one mapping or skip a source section.', 409);
+          }
+          plannedContexts.add(contextKey);
+          if (plan.preserveStatus === 'active' || activeDestinations.has(contextKey)) { preservedActiveAssignments += 1; continue; }
+          if (plan.preserveStatus === 'approved' || approvedDestinations.has(contextKey)) { preservedApprovedContexts += 1; continue; }
+
+          const inserted = await transaction.request()
+            .input('teacherId', sql.Int, plan.teacherId).input('termId', sql.Int, destinationTermId)
+            .input('sectionId', sql.Int, targetSectionId).input('subjectId', sql.Int, Number(plan.assignment.subject_id))
+            .input('actorId', sql.Int, actor.id)
+            .query(`INSERT INTO teacher_assignments
+              (teacher_id, academic_term_id, section_id, subject_id, assigned_by)
+              VALUES (@teacherId, @termId, @sectionId, @subjectId, @actorId)`);
+          const assignmentId = Number(inserted.insertId);
+          if (!Number.isSafeInteger(assignmentId) || assignmentId < 1) throw new Error('Copied teacher assignment insert returned no identifier.');
+          copiedAssignments += 1;
+          await writeAudit(transaction, {
+            actorId: actor.id, action: `${actor.role}.teacher_assignment_copied`,
+            entityType: 'teacher_assignment', entityId: assignmentId,
+            details: {
+              sourceTermId, destinationTermId, sourceAssignmentId: Number(plan.assignment.assignment_id),
+              sourceSectionId: plan.sourceSectionId, destinationSectionId: targetSectionId,
+              subjectId: Number(plan.assignment.subject_id), teacherId: plan.teacherId
+            }
+          });
+        }
+
+        const result = {
+          sourceTermId, destinationTermId, copiedAssignments, preservedActiveAssignments,
+          preservedApprovedContexts, skippedAssignments, createdSections: createdSectionIds.size
+        };
+        await writeAudit(transaction, {
+          actorId: actor.id, action: `${actor.role}.teacher_assignment_term_copy_completed`,
+          entityType: 'academic_term', entityId: destinationTermId, details: result
+        });
+        return result;
+      });
+    } catch (error) {
+      if (isDuplicateKeyError(error)) throw new TeacherGradeSubmissionError('A matching teacher assignment already exists. Reload the preview and review the destination term.', 409);
+      throw error;
+    }
   }
 
   async function listTeacherAssignments(actorId) {
@@ -706,6 +1050,8 @@ function createTeacherGradeSubmissionService({
 
   return {
     listAssignmentOptions,
+    listAssignmentCopyOptions,
+    copyAssignmentsToTerm,
     createAssignment,
     revokeAssignment,
     listTeacherAssignments,

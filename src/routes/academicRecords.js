@@ -8,6 +8,7 @@ const {
   isUniqueConflict
 } = require('../services/academicRecordsService');
 const { TeacherGradeSubmissionError, createTeacherGradeSubmissionService } = require('../services/teacherGradeSubmissionService');
+const { PROGRAM_CATALOG } = require('../utils/paperProgramCatalog');
 
 const notices = {
   subjectCreated: 'Subject created.',
@@ -92,6 +93,64 @@ function createAcademicRecordsRouter({ getPool, sql, academicRecordsService, tea
   }
 
   router.get('/teacher-assignments', (req, res) => renderTeacherAssignments(req, res));
+
+  async function renderTeacherAssignmentCopy(req, res, { status = 200, error = null, values = null } = {}) {
+    try {
+      const filters = req.method === 'GET' ? req.query : req.body || {};
+      const options = await teacherService.listAssignmentCopyOptions(req.authUser.id, {
+        sourceTermId: typeof filters.sourceTermId === 'string' ? filters.sourceTermId : '',
+        destinationTermId: typeof filters.destinationTermId === 'string' ? filters.destinationTermId : ''
+      });
+      const copiedCount = Number.parseInt(String(req.query?.copied || ''), 10);
+      const notice = req.query?.notice === 'copyCompleted' && Number.isInteger(copiedCount)
+        ? `Copied ${copiedCount} teacher ${copiedCount === 1 ? 'assignment' : 'assignments'}. Existing destination assignments and approved workbook contexts were kept.`
+        : null;
+      return res.set('Cache-Control', 'private, no-store').status(status).render('records/teacher-assignment-copy', {
+        title: 'Copy teacher assignments', csrfToken: ensureCsrfToken(req), currentUser: req.authUser,
+        ...options, programCatalog: PROGRAM_CATALOG, error, values: values || {}, notice,
+        result: req.query?.notice === 'copyCompleted' ? {
+          copied: Number.parseInt(String(req.query.copied || '0'), 10) || 0,
+          active: Number.parseInt(String(req.query.active || '0'), 10) || 0,
+          approved: Number.parseInt(String(req.query.approved || '0'), 10) || 0,
+          skipped: Number.parseInt(String(req.query.skipped || '0'), 10) || 0,
+          sections: Number.parseInt(String(req.query.sections || '0'), 10) || 0
+        } : null
+      });
+    } catch (loadError) {
+      if (loadError instanceof TeacherGradeSubmissionError) return res.status(loadError.status).render('error', {
+        title: 'Assignment copy unavailable', message: loadError.message
+      });
+      return res.status(503).render('error', { title: 'Service Unavailable', message: 'The assignment copy preview could not be loaded.' });
+    }
+  }
+
+  router.get('/teacher-assignments/copy', requireRole('registrar'), (req, res) => renderTeacherAssignmentCopy(req, res));
+
+  router.post('/teacher-assignments/copy', requireRole('registrar'), async (req, res) => {
+    if (!hasValidCsrfToken(req)) {
+      return res.status(403).render('error', { title: 'Forbidden', message: 'The form session expired. Reload the page and try again.' });
+    }
+    try {
+      const result = await teacherService.copyAssignmentsToTerm(req.authUser.id, req.body || {});
+      const query = new URLSearchParams({
+        sourceTermId: String(result.sourceTermId), destinationTermId: String(result.destinationTermId),
+        notice: 'copyCompleted', copied: String(result.copiedAssignments), active: String(result.preservedActiveAssignments),
+        approved: String(result.preservedApprovedContexts), skipped: String(result.skippedAssignments),
+        sections: String(result.createdSections)
+      });
+      return res.redirect(303, `/registrar/records/teacher-assignments/copy?${query.toString()}`);
+    } catch (error) {
+      if (error instanceof TeacherGradeSubmissionError) {
+        const stale = /changed after preview|reload the assignment preview/i.test(error.message);
+        return renderTeacherAssignmentCopy(req, res, {
+          status: error.status,
+          error: error.message,
+          values: stale ? {} : req.body || {}
+        });
+      }
+      return res.status(503).render('error', { title: 'Service Unavailable', message: 'The term assignments could not be copied.' });
+    }
+  });
 
   router.post('/teacher-assignments', requireRole('database_admin', 'registrar'), async (req, res) => {
     if (!hasValidCsrfToken(req)) {

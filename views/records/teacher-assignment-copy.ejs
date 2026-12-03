@@ -1,0 +1,116 @@
+<%- include('../partials/head', { title }) %>
+<main class="page-shell dashboard-page admin-page records-page teacher-assignment-copy-page" id="main-content">
+  <a class="context-back" href="/registrar/records?view=setup" aria-label="Back to Academic Setup" title="Back to Academic Setup">&#8592;</a>
+  <header class="dashboard-heading">
+    <div><h1>Copy teacher assignments</h1><p>Review active class assignments from one academic term and choose how to map them to another.</p></div>
+    <nav class="admin-heading-actions" aria-label="Academic setup tasks">
+      <a class="button button--secondary" href="/registrar/records?view=setup">Academic setup</a>
+      <a class="button button--secondary" href="/registrar/records/teacher-assignments">Teacher assignments</a>
+    </nav>
+  </header>
+  <% if (notice) { %><p class="form-success" role="status"><%= notice %></p><% } %>
+  <% if (error) { %><p class="form-alert" role="alert" tabindex="-1"><%= error %></p><% } %>
+  <% if (result) { %><section class="notice-panel" aria-label="Copy result">
+    <strong>Copy result</strong>
+    <ul>
+      <li><%= result.sections %> <%= result.sections === 1 ? 'section was' : 'sections were' %> created.</li>
+      <li><%= result.active %> existing active destination <%= result.active === 1 ? 'assignment was' : 'assignments were' %> kept.</li>
+      <li><%= result.approved %> approved workbook <%= result.approved === 1 ? 'context was' : 'contexts were' %> kept.</li>
+      <li><%= result.skipped %> source <%= result.skipped === 1 ? 'assignment was' : 'assignments were' %> skipped.</li>
+    </ul>
+  </section><% } %>
+
+  <section class="admin-section" aria-labelledby="copy-term-selection-title">
+    <div class="admin-section__heading"><div><h2 id="copy-term-selection-title">Choose terms</h2><p>Source and destination must be different. The preview includes every active assignment in the source term, grouped by section.</p></div></div>
+    <form class="form-stack records-compact-form" method="get" action="/registrar/records/teacher-assignments/copy">
+      <div class="admin-form-grid">
+        <div class="field"><label for="copy-source-term">Source academic term</label><select id="copy-source-term" name="sourceTermId" required>
+          <option value="">Choose source term</option><% for (const term of terms) { %><option value="<%= term.id %>" <%= Number(sourceTermId) === Number(term.id) ? 'selected' : '' %>><%= term.school_year %> · <%= term.term %><%= term.is_current ? ' · Current' : '' %></option><% } %>
+        </select></div>
+        <div class="field"><label for="copy-destination-term">Destination academic term</label><select id="copy-destination-term" name="destinationTermId" required>
+          <option value="">Choose destination term</option><% for (const term of terms) { %><option value="<%= term.id %>" <%= Number(destinationTermId) === Number(term.id) ? 'selected' : '' %>><%= term.school_year %> · <%= term.term %><%= term.is_current ? ' · Current' : '' %></option><% } %>
+        </select></div>
+      </div>
+      <button class="button button--primary button--align-start" type="submit">Preview assignments</button>
+    </form>
+  </section>
+
+  <% if (preview) { %>
+    <section class="notice-panel" aria-label="Copy scope">
+      <p><strong><%= preview.sourceTerm.school_year %> · <%= preview.sourceTerm.term %></strong> → <strong><%= preview.destinationTerm.school_year %> · <%= preview.destinationTerm.term %></strong></p>
+      <p>Only teacher assignments are included. Schedules, rosters, student subject enrollments, grades, and workbook data stay unchanged. Existing destination assignments and approved workbook contexts are kept.</p>
+    </section>
+    <% if (preview.sections.length) { %>
+      <form class="form-stack teacher-assignment-copy-form" method="post" action="/registrar/records/teacher-assignments/copy" data-confirm data-confirm-title="Copy selected teacher assignments" data-confirm-message="Create the reviewed destination sections and assignments? Existing active assignments and approved workbook contexts will stay unchanged." data-confirm-accept-label="Confirm copy">
+        <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+        <input type="hidden" name="sourceTermId" value="<%= sourceTermId %>">
+        <input type="hidden" name="destinationTermId" value="<%= destinationTermId %>">
+        <input type="hidden" name="previewToken" value="<%= preview.snapshotToken %>">
+        <% for (const [groupIndex, group] of preview.sections.entries()) {
+          const source = group.sourceSection;
+          const gradeKey = (value) => {
+            const text = String(value || '').trim().toLocaleLowerCase();
+            const match = text.match(/^(?:grade\s*|g\s*)?(\d{1,2})(?:st|nd|rd|th)?$/);
+            return match ? `grade ${Number(match[1])}` : text;
+          };
+          const compatibleSections = preview.destinationSections.filter((section) => gradeKey(section.grade_level) === gradeKey(source.grade_level));
+          const targetField = `targetSection_${group.sourceSectionId}`;
+          const targetValue = typeof values[targetField] === 'string' ? values[targetField]
+            : group.suggestedDestinationSectionId ? `existing:${group.suggestedDestinationSectionId}` : '';
+          const defaultProgram = `${source.track || ''}::${source.cluster || ''}`;
+        %>
+          <section class="admin-section teacher-assignment-copy-group" aria-labelledby="copy-section-title-<%= groupIndex %>">
+            <div class="admin-section__heading"><div><h2 id="copy-section-title-<%= groupIndex %>"><%= formatStudentPlacement(source.grade_level, source.name) %></h2><p><%= group.assignments.length %> active source <%= group.assignments.length === 1 ? 'assignment' : 'assignments' %></p></div></div>
+            <div class="field"><label for="copy-section-target-<%= group.sourceSectionId %>">Destination section action</label><select id="copy-section-target-<%= group.sourceSectionId %>" name="<%= targetField %>" data-copy-section-target data-suggested-target="<%= group.suggestedDestinationSectionId ? `existing:${group.suggestedDestinationSectionId}` : '' %>" required>
+              <option value="" <%= !targetValue ? 'selected' : '' %>>Choose a destination action</option>
+              <option value="skip" <%= targetValue === 'skip' ? 'selected' : '' %>>Skip this source section and its assignments</option>
+              <% for (const target of compatibleSections) { const optionValue = `existing:${target.id}`; %>
+                <option value="<%= optionValue %>" <%= targetValue === optionValue ? 'selected' : '' %>><%= formatStudentPlacement(target.grade_level, target.name) %><%= Number(target.id) === Number(group.suggestedDestinationSectionId) ? ' · suggested match' : '' %></option>
+              <% } %>
+              <option value="create" <%= targetValue === 'create' ? 'selected' : '' %>>Create a new section from reviewed details</option>
+            </select></div>
+            <% const createField = (key, fallback) => typeof values[key] === 'string' ? values[key] : (fallback == null ? '' : String(fallback)); %>
+            <details class="form-section teacher-assignment-copy-create-details" data-copy-create-details <%= targetValue === 'create' ? 'open' : '' %>>
+              <summary>Review details for a new destination section</summary>
+              <p>The grade level must match the source. Confirm the name, track, cluster, adviser, and modality before creating the section.</p>
+              <div class="admin-form-grid">
+                <div class="field"><label for="copy-create-name-<%= group.sourceSectionId %>">Section name</label><input id="copy-create-name-<%= group.sourceSectionId %>" name="createName_<%= group.sourceSectionId %>" maxlength="100" value="<%= createField(`createName_${group.sourceSectionId}`, source.name) %>"></div>
+                <div class="field"><label for="copy-create-grade-<%= group.sourceSectionId %>">Grade level</label><input id="copy-create-grade-<%= group.sourceSectionId %>" name="createGrade_<%= group.sourceSectionId %>" maxlength="50" value="<%= createField(`createGrade_${group.sourceSectionId}`, source.grade_level) %>" readonly></div>
+                <div class="field"><label for="copy-create-program-<%= group.sourceSectionId %>">Track and cluster</label><select id="copy-create-program-<%= group.sourceSectionId %>" name="createProgram_<%= group.sourceSectionId %>">
+                  <option value="">Choose compatible track and cluster</option>
+                  <% for (const [track, clusters] of Object.entries(programCatalog || {})) { %><optgroup label="<%= track %>"><% for (const cluster of clusters) { const programValue = `${track}::${cluster}`; %><option value="<%= programValue %>" <%= createField(`createProgram_${group.sourceSectionId}`, defaultProgram) === programValue ? 'selected' : '' %>><%= cluster %></option><% } %></optgroup><% } %>
+                </select></div>
+                <div class="field"><label for="copy-create-adviser-<%= group.sourceSectionId %>">Adviser (optional)</label><input id="copy-create-adviser-<%= group.sourceSectionId %>" name="createAdviser_<%= group.sourceSectionId %>" maxlength="160" value="<%= createField(`createAdviser_${group.sourceSectionId}`, source.adviser) %>"></div>
+                <div class="field"><label for="copy-create-modality-<%= group.sourceSectionId %>">Modality (optional)</label><select id="copy-create-modality-<%= group.sourceSectionId %>" name="createModality_<%= group.sourceSectionId %>"><option value="">Not recorded</option><% for (const [value, label] of [['face-to-face', 'Face to face'], ['distance', 'Distance'], ['modular', 'Modular'], ['hybrid', 'Hybrid']]) { %><option value="<%= value %>" <%= createField(`createModality_${group.sourceSectionId}`, source.modality) === value ? 'selected' : '' %>><%= label %></option><% } %></select></div>
+                <div class="field"><label for="copy-create-modular-subtype-<%= group.sourceSectionId %>">Modular subtype</label><input id="copy-create-modular-subtype-<%= group.sourceSectionId %>" name="createModularSubtype_<%= group.sourceSectionId %>" maxlength="80" value="<%= createField(`createModularSubtype_${group.sourceSectionId}`, source.modular_subtype) %>"></div>
+              </div>
+            </details>
+            <div class="table-scroll records-small-table" tabindex="0" aria-label="Assignments from <%= formatStudentPlacement(source.grade_level, source.name) %>">
+              <table class="admin-table"><thead><tr><th scope="col">Subject</th><th scope="col">Source teacher</th><th scope="col">Destination teacher</th><th scope="col">Preview</th></tr></thead><tbody>
+                <% for (const assignment of group.assignments) {
+                  const teacherField = `teacher_${assignment.id}`;
+                  const teacherValue = typeof values[teacherField] === 'string' ? values[teacherField]
+                    : assignment.destinationStatus && !assignment.teacherAvailable ? 'skip'
+                      : assignment.teacherAvailable ? String(assignment.teacherId) : '';
+                  const statusText = assignment.destinationStatus === 'active' ? 'Existing active assignment will be kept.'
+                    : assignment.destinationStatus === 'approved' ? 'Approved workbook context will be kept.'
+                      : 'A new assignment may be created; any existing assignment or approved workbook context will stay unchanged.';
+                %><tr>
+                  <td data-label="Subject"><strong><%= assignment.subjectCode %></strong> · <%= assignment.subjectName %></td>
+                  <td data-label="Source teacher"><%= assignment.teacherName || 'Teacher unavailable' %></td>
+                  <td data-label="Destination teacher"><label class="visually-hidden" for="copy-teacher-<%= assignment.id %>">Active teacher for <%= assignment.subjectName %> or skip</label><select id="copy-teacher-<%= assignment.id %>" name="<%= teacherField %>" required><option value="" <%= !teacherValue ? 'selected' : '' %>>Choose active teacher or skip</option><option value="skip" <%= teacherValue === 'skip' ? 'selected' : '' %>>Skip this assignment</option><% for (const teacher of preview.teachers) { %><option value="<%= teacher.id %>" <%= teacherValue === String(teacher.id) ? 'selected' : '' %>><%= teacher.last_name %>, <%= teacher.first_name %> · <%= teacher.email %></option><% } %></select>
+                    <% if (!assignment.teacherAvailable) { %><span class="muted-copy">Source teacher is inactive or unavailable. Choose an active replacement or skip.</span><% } %>
+                  </td>
+                  <td data-label="Preview"><span data-copy-assignment-status data-suggested-status="<%= assignment.destinationStatus %>"><%= statusText %></span></td>
+                </tr><% } %>
+              </tbody></table>
+            </div>
+          </section>
+        <% } %>
+        <div class="form-actions"><button class="button button--primary" type="submit">Confirm and copy selected assignments</button></div>
+      </form>
+    <% } else { %><p class="empty-state">There are no active teacher assignments in the selected source term.</p><% } %>
+  <% } %>
+</main>
+<script src="/js/teacher-assignment-copy.js" defer></script>
+<%- include('../partials/foot') %>
