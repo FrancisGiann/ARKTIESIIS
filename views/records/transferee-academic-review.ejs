@@ -11,7 +11,7 @@
   <% if (data.actorRole === 'registrar' && retakeReferral) { %>
     <p><a class="button button--secondary" href="/registrar/retake-referrals/<%= retakeReferral.id %>"><%= retakeReferral.status === 'draft' ? 'Open retake referral draft' : 'Open retake referral' %></a></p>
   <% } %>
-  <p class="notice-panel">Enter each subject as shown on the official record. If it lists only a grade, choose the result under Registrar judgment using school policy. These results stay separate from current grades.</p>
+  <p class="notice-panel">Enter each subject and mark as shown on the official record. Numeric percentage grades from 0 to 100 are set automatically: 75% and above is Passed, and below 75% is Failed. Incomplete and Withdrawn remain as recorded. For another grading scale, enter the mark as text (for example, 3/5) and choose the result shown or Registrar judgment. These results stay separate from current grades.</p>
 
   <% if (data.readOnly) { %>
     <section class="form-section transferee-review-source">
@@ -27,7 +27,7 @@
     <% if (data.latest?.items?.length) { %><section class="form-section"><h2>Subjects and results</h2><div class="transferee-review-readonly-list">
       <% for (const item of data.latest.items) { const resultLabel = item.result === 'unresolved' ? 'Unresolved' : (item.result || '').replace('official_record:', 'Official · ').replace('registrar_judgment:', 'Registrar · ').replace(/_/g, ' '); %>
         <article class="transferee-review-readonly-item"><h3><%= item.subjectName || 'Subject not recorded' %></h3><dl>
-          <div><dt>Final grade</dt><dd><%= item.finalGrade || 'Not recorded' %></dd></div>
+          <div><dt>Final grade or mark</dt><dd><%= item.finalGrade || 'Not recorded' %></dd></div>
           <div><dt>Result</dt><dd><%= resultLabel || 'Unresolved' %></dd></div>
           <% if (item.nextAction) { %><div><dt>Next step</dt><dd><%= item.nextAction === 'retake' ? `Retake · Term ${item.targetTermNumber}` : `No further action · ${item.noActionReason}` %></dd></div><% } %>
         </dl></article>
@@ -61,7 +61,7 @@
               <input type="hidden" name="sourceItemKey" value="<%= item.sourceItemKey %>">
               <div class="transferee-review-main-fields">
                 <div class="field"><label for="subject-name-<%= index %>">Subject</label><input id="subject-name-<%= index %>" name="subjectName" maxlength="120" value="<%= item.subjectName %>" data-subject></div>
-                <div class="field"><label for="final-grade-<%= index %>">Final grade</label><input id="final-grade-<%= index %>" name="finalGrade" maxlength="40" value="<%= item.finalGrade %>"></div>
+                <div class="field"><label for="final-grade-<%= index %>">Final grade or mark (percentage 0–100)</label><input id="final-grade-<%= index %>" name="finalGrade" maxlength="40" value="<%= item.finalGrade %>"></div>
                 <div class="field"><label for="result-<%= index %>">Result</label><select id="result-<%= index %>" name="result" data-result>
                   <option value="" <%= !item.result ? 'selected' : '' %>>Choose result</option>
                   <optgroup label="Official record">
@@ -71,7 +71,7 @@
                     <% for (const [value, label] of [['registrar_judgment:passed','Passed'],['registrar_judgment:failed','Failed'],['registrar_judgment:incomplete','Incomplete'],['registrar_judgment:withdrawn','Withdrawn']]) { %><option value="<%= value %>" <%= item.result === value ? 'selected' : '' %>><%= label %></option><% } %>
                   </optgroup>
                   <option value="unresolved" <%= item.result === 'unresolved' ? 'selected' : '' %>>Unresolved</option>
-                </select></div>
+                </select><small data-grade-outcome role="status" aria-live="polite"></small></div>
               </div>
               <details class="transferee-review-next-step" data-next-step <%= item.result && /:(failed|incomplete|withdrawn)$/.test(item.result) ? 'open' : '' %>>
                 <summary>Next step <span>(for Failed, Incomplete, or Withdrawn)</span></summary>

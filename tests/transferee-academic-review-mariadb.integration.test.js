@@ -156,7 +156,8 @@ test('transferee review gates handoff and preserves retake Finance item identity
     await assert.rejects(reviewService.approve(registrarId, annualId, 1, {
       sourceSchool: 'North School', sourceSchoolYear: '2025-2026', sourceGradeLevel: 'Grade 10',
       sourceTerm: 'Final term', officialRecordComplete: true, items: [{ ...row, result: 'unresolved', nextAction: '' }]
-    }), /official result or Registrar judgment/);
+    }), /Choose a next step for every Failed, Incomplete, or Withdrawn subject/,
+    'the numeric 62 automatically fails and still requires the existing follow-up decision');
     await assert.rejects(reviewService.approve(registrarId, annualId, 1, {
       sourceSchool: 'North School', sourceSchoolYear: '2025-2026', sourceGradeLevel: 'Grade 10',
       sourceTerm: 'Final term', officialRecordComplete: true,
@@ -167,6 +168,10 @@ test('transferee review gates handoff and preserves retake Finance item identity
       sourceTerm: 'Final term', officialRecordComplete: true, items: [row]
     });
     assert.equal(approved.version, 2);
+    const [approvedItemHistory] = await appPool.execute(`SELECT final_grade, result_outcome, result_basis
+      FROM transferee_academic_review_items WHERE review_revision_id = ?`, [approved.id]);
+    assert.deepEqual(approvedItemHistory.map((item) => [item.final_grade, item.result_outcome, item.result_basis]),
+      [['62', 'failed', 'registrar_judgment']]);
     const binding = await annualService.getTransfereeAcademicReviewBinding(registrarId, annualId);
     assert.deepEqual(binding.approvedReview, { id: approved.id, version: 2 });
 
@@ -247,6 +252,10 @@ test('transferee review gates handoff and preserves retake Finance item identity
       /previous-school review changed/);
     const reapproved = await reviewService.approve(registrarId, annualId, 3, nextReview);
     assert.equal(reapproved.version, 4);
+    const [approvedItemHistoryAfterRevision] = await appPool.execute(`SELECT final_grade, result_outcome, result_basis
+      FROM transferee_academic_review_items WHERE review_revision_id = ?`, [approved.id]);
+    assert.deepEqual(approvedItemHistoryAfterRevision, approvedItemHistory,
+      'later revisions leave the earlier approved result unchanged');
     const refreshedReferral = await retakeService.getReferral(registrarId, staleCorrection.referralId);
     assert.equal(Number(refreshedReferral.transferee_review_revision_id), reapproved.id);
     assert.equal(Number(refreshedReferral.items[0].item_key_id), initialItemKeyId,

@@ -6,21 +6,49 @@ const { cleanItems, normalizeReview, TransfereeAcademicReviewError } = require('
 
 const itemKey = 'a3d8e56f-50be-4c7e-83cc-27e5596f8971';
 
-test('transferee review records official outcomes separately from marks and rejects guessed results', () => {
+test('percentage grades set the 75-point result in drafts and approval input', () => {
   const parsed = cleanItems([
-    { sourceItemKey: itemKey, subjectName: 'Mathematics', finalGrade: '78', result: 'unresolved' }
+    { sourceItemKey: itemKey, subjectName: 'Mathematics', finalGrade: '75', result: 'unresolved' }
   ]);
-  assert.equal(parsed[0].finalGrade, '78');
-  assert.equal(parsed[0].resultOutcome, 'unresolved');
-  assert.equal(parsed[0].resultBasis, null);
+  assert.equal(parsed[0].finalGrade, '75');
+  assert.equal(parsed[0].resultOutcome, 'passed');
+  assert.equal(parsed[0].resultBasis, 'registrar_judgment');
+
+  const grades = ['74.99', '75', '100', '0'].map((finalGrade, index) => ({
+    sourceItemKey: index ? undefined : itemKey,
+    subjectName: 'Mathematics', finalGrade, result: 'official_record:passed',
+    nextAction: Number(finalGrade) < 75 ? 'retake' : '', targetTermNumber: Number(finalGrade) < 75 ? '1' : ''
+  }));
+  const outcomes = normalizeReview({ items: grades });
+  assert.deepEqual(outcomes.items.map((item) => item.resultOutcome), ['failed', 'passed', 'passed', 'failed']);
+  assert.ok(outcomes.items.every((item) => item.resultBasis === 'registrar_judgment'));
+  const approvalInput = normalizeReview({ items: [grades[0]] }, { forApproval: true });
+  assert.equal(approvalInput.items[0].resultOutcome, 'failed');
+
+  assert.equal(normalizeReview({ items: [{ sourceItemKey: itemKey }] }).items.length, 0, 'blank rows remain safe in drafts');
+  assert.throws(() => normalizeReview({ items: [{
+    sourceItemKey: itemKey, subjectName: 'Mathematics', finalGrade: '900', result: 'unresolved'
+  }] }, { forApproval: true }), /must be from 0 to 100/);
+  assert.equal(normalizeReview({ items: [{
+    sourceItemKey: itemKey, subjectName: 'Mathematics', finalGrade: '900', result: 'unresolved'
+  }] }).items[0].resultOutcome, 'unresolved', 'out-of-range drafts remain editable');
 
   assert.throws(() => cleanItems([
     { sourceItemKey: itemKey, subjectName: 'Mathematics', finalGrade: '78', result: 'official_record:failed:extra' }
   ]), TransfereeAcademicReviewError);
-  const registrarJudgment = cleanItems([
-    { sourceItemKey: itemKey, subjectName: 'Mathematics', result: 'registrar_judgment:failed' }
+});
+
+test('explicit Incomplete and Withdrawn stay recorded, while text marks retain manual outcomes', () => {
+  const items = cleanItems([
+    { sourceItemKey: itemKey, subjectName: 'Science', finalGrade: '62', result: 'official_record:incomplete' },
+    { sourceItemKey: undefined, subjectName: 'English', finalGrade: '88', result: 'official_record:withdrawn' },
+    { sourceItemKey: undefined, subjectName: 'Mathematics', finalGrade: '3/5', result: 'official_record:passed' },
+    { sourceItemKey: undefined, subjectName: 'Arts', finalGrade: 'B+', result: 'registrar_judgment:failed' }
   ]);
-  assert.equal(registrarJudgment[0].resultBasis, 'registrar_judgment');
+  assert.deepEqual(items.map((item) => [item.resultOutcome, item.resultBasis]), [
+    ['incomplete', 'official_record'], ['withdrawn', 'official_record'],
+    ['passed', 'official_record'], ['failed', 'registrar_judgment']
+  ]);
 });
 
 test('drafts can retain an incomplete next-step choice while approval requires a term or reason', () => {

@@ -43,6 +43,19 @@ function positiveVersion(value) {
   return version;
 }
 
+function percentageOutcome(value) {
+  if (typeof value !== 'string' || !/^\+?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
+  const grade = Number(value);
+  if (!Number.isFinite(grade) || grade < 0 || grade > 100) return null;
+  return grade >= 75 ? 'passed' : 'failed';
+}
+
+function numericMark(value) {
+  if (typeof value !== 'string' || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
+  const grade = Number(value);
+  return Number.isFinite(grade) ? grade : null;
+}
+
 function cleanItems(input, { forApproval = false } = {}) {
   const rows = input == null ? [] : Array.isArray(input) ? input : [input];
   if (rows.length > MAX_REVIEW_ITEMS) throw new TransfereeAcademicReviewError(`A review can contain up to ${MAX_REVIEW_ITEMS} subjects.`);
@@ -58,6 +71,10 @@ function cleanItems(input, { forApproval = false } = {}) {
     seen.add(sourceItemKey);
     const subjectName = optionalText(row.subjectName, 'Subject', 120);
     const finalGrade = optionalText(row.finalGrade, 'Final grade', 40);
+    const numericFinalGrade = numericMark(finalGrade);
+    if (forApproval && numericFinalGrade != null && (numericFinalGrade < 0 || numericFinalGrade > 100)) {
+      throw new TransfereeAcademicReviewError('Numeric percentage grades must be from 0 to 100. Enter another grading format as text, such as 3/5.');
+    }
     let resultOutcome = null;
     let resultBasis = null;
     const rawResult = typeof row.result === 'string' ? row.result : '';
@@ -71,6 +88,11 @@ function cleanItems(input, { forApproval = false } = {}) {
       resultOutcome = outcome;
     } else if (rawResult) {
       throw new TransfereeAcademicReviewError('Choose a valid official result or Registrar judgment.');
+    }
+    const calculatedOutcome = percentageOutcome(finalGrade);
+    if (calculatedOutcome && !['incomplete', 'withdrawn'].includes(resultOutcome)) {
+      resultBasis = 'registrar_judgment';
+      resultOutcome = calculatedOutcome;
     }
     let nextAction = null;
     let targetTermNumber = null;
