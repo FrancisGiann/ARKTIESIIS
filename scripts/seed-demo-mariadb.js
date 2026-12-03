@@ -3,6 +3,7 @@
 const bcrypt = require('bcrypt');
 const environment = require('../src/config/environment');
 const { getPool, closePool, sql, acquireTransactionLock } = require('../src/config/database');
+const { createClassScheduleService } = require('../src/services/classScheduleService');
 
 const PASSWORD_ROUNDS = 12;
 const SEED_PASSWORD_ENV = 'DEMO_SEED_PASSWORD';
@@ -20,6 +21,17 @@ const LOCAL_DEMO_PROFILE = {
   studentNo: 'DEMO-0001', lrn: '999000000001', firstName: 'Demo', lastName: 'Learner',
   birthDate: '2008-01-15', address: 'Demo address'
 };
+const CORE_SCHEDULE_DEMO_ACCOUNT = {
+  key: 'studentGrade12', email: 'demo.student.grade12@example.test', role: 'student'
+};
+const CORE_SCHEDULE_SUBJECTS = [
+  { studentKey: 'student', sectionName: 'Demo Section A', gradeLevel: 'Grade 11', subjectCode: 'DEMO-G11-ORAL-001', subjectName: 'Oral Communication', dayOfWeek: 1, startTime: '08:00', endTime: '08:50', room: 'Demo Room 101' },
+  { studentKey: 'student', sectionName: 'Demo Section A', gradeLevel: 'Grade 11', subjectCode: 'DEMO-G11-GMATH-001', subjectName: 'General Mathematics', dayOfWeek: 2, startTime: '08:00', endTime: '08:50', room: 'Demo Room 101' },
+  { studentKey: 'student', sectionName: 'Demo Section A', gradeLevel: 'Grade 11', subjectCode: 'DEMO-G11-PEH-001', subjectName: 'Physical Education and Health', dayOfWeek: 3, startTime: '08:00', endTime: '08:50', room: 'Demo Gym' },
+  { studentKey: 'studentGrade12', sectionName: 'Demo Section B', gradeLevel: 'Grade 12', subjectCode: 'DEMO-G12-STAT-001', subjectName: 'Statistics and Probability', dayOfWeek: 1, startTime: '09:00', endTime: '09:50', room: 'Demo Room 102' },
+  { studentKey: 'studentGrade12', sectionName: 'Demo Section B', gradeLevel: 'Grade 12', subjectCode: 'DEMO-G12-MIL-001', subjectName: 'Media and Information Literacy', dayOfWeek: 2, startTime: '09:00', endTime: '09:50', room: 'Demo Room 102' },
+  { studentKey: 'studentGrade12', sectionName: 'Demo Section B', gradeLevel: 'Grade 12', subjectCode: 'DEMO-G12-PHILO-001', subjectName: 'Introduction to Philosophy of the Human Person', dayOfWeek: 4, startTime: '08:00', endTime: '08:50', room: 'Demo Room 102' }
+];
 
 class DemoSeedError extends Error {}
 
@@ -44,10 +56,15 @@ function validateTarget(configuration = environment) {
 
 function parseOptions(args, nodeEnv = process.env.NODE_ENV || 'development') {
   if (nodeEnv !== 'development') throw new DemoSeedError('Demo data can only be seeded when NODE_ENV=development.');
-  if (!Array.isArray(args) || args.length !== 1 || !['--dry-run', '--apply'].includes(args[0])) {
+  const values = Array.isArray(args) ? args : [];
+  const modes = values.filter((argument) => ['--dry-run', '--apply'].includes(argument));
+  const withCoreSchedules = values.includes('--with-core-schedules');
+  if (values.some((argument) => !['--dry-run', '--apply', '--with-core-schedules'].includes(argument))
+    || modes.length !== 1 || values.filter((argument) => argument === '--with-core-schedules').length > 1) {
     throw new DemoSeedError('Choose exactly one option: --dry-run or --apply.');
   }
-  return { mode: args[0] === '--apply' ? 'apply' : 'dry-run' };
+  const mode = modes[0] === '--apply' ? 'apply' : 'dry-run';
+  return { mode, ...(withCoreSchedules ? { withCoreSchedules: true } : {}) };
 }
 
 async function firstRow(queryPromise) {
@@ -158,13 +175,14 @@ async function getOrCreateStudent(transaction, userId, profile) {
   return created.insertId;
 }
 
-async function ensureEnrollment(transaction, studentId, termId, sectionId) {
+async function ensureEnrollment(transaction, studentId, termId, sectionId, { requireEnrolled = false } = {}) {
   const existing = await firstRow(transaction.request()
     .input('studentId', sql.Int, studentId)
     .input('termId', sql.Int, termId)
-    .query('SELECT id, section_id FROM enrollments WHERE student_id = @studentId AND academic_term_id = @termId LIMIT 1 FOR UPDATE'));
+    .query('SELECT id, section_id, enrollment_status FROM enrollments WHERE student_id = @studentId AND academic_term_id = @termId LIMIT 1 FOR UPDATE'));
   if (existing) {
     if (Number(existing.section_id) !== sectionId) throw new DemoSeedError('The reserved demo enrollment uses a different section.');
+    if (requireEnrolled && existing.enrollment_status !== 'enrolled') throw new DemoSeedError('A reserved demo learner is not actively enrolled for the current schedule.');
     return Number(existing.id);
   }
   const created = await transaction.request()
@@ -212,6 +230,136 @@ async function ensureAssignment(transaction, teacherId, termId, sectionId, subje
   return created.insertId;
 }
 
+async function requireCurrentDemoTerm(transaction, profile) {
+  if (profile.schoolYear !== '2026-2027' || profile.term !== 'Term 1') {
+    throw new DemoSeedError('Core schedule examples require the local 2026-2027 Term 1 demo profile.');
+  }
+  const target = await firstRow(transaction.request()
+    .input('schoolYear', sql.NVarChar(20), profile.schoolYear)
+    .input('term', sql.NVarChar(30), profile.term)
+    .query('SELECT id FROM academic_terms WHERE school_year = @schoolYear AND term = @term LIMIT 1 FOR UPDATE'));
+  if (!target) throw new DemoSeedError('The local seed did not create 2026-2027 Term 1 before adding core schedule examples.');
+  const currentTerms = await transaction.request()
+    .query('SELECT id FROM academic_terms WHERE is_current = 1 ORDER BY id FOR UPDATE');
+  const current = currentTerms.recordset || [];
+  if (current.length !== 1 || Number(current[0].id) !== Number(target.id)) {
+    throw new DemoSeedError('Set 2026-2027 Term 1 as the only current academic term before adding core schedule examples.');
+  }
+  return Number(target.id);
+}
+
+async function assertNoConflictingCurrentDemoTerm(transaction, profile) {
+  if (profile.schoolYear !== '2026-2027' || profile.term !== 'Term 1') {
+    throw new DemoSeedError('Core schedule examples require the local 2026-2027 Term 1 demo profile.');
+  }
+  const currentTerms = await transaction.request()
+    .query(`SELECT id, school_year, term FROM academic_terms WHERE is_current = 1 ORDER BY id FOR UPDATE`);
+  const current = currentTerms.recordset || [];
+  if (current.length > 1) throw new DemoSeedError('More than one academic term is marked current; resolve the term selection before adding core schedule examples.');
+  if (current.length === 1 && (current[0].school_year !== profile.schoolYear || current[0].term !== profile.term)) {
+    throw new DemoSeedError('A different academic term is current. Select the local 2026-2027 Term 1 fixture before adding core schedule examples.');
+  }
+}
+
+async function ensureCurrentDemoTerm(transaction, termId, profile) {
+  const currentTerms = await transaction.request()
+    .query('SELECT id FROM academic_terms WHERE is_current = 1 ORDER BY id FOR UPDATE');
+  const current = currentTerms.recordset || [];
+  if (current.length > 1 || (current.length === 1 && Number(current[0].id) !== Number(termId))) {
+    throw new DemoSeedError('A different or ambiguous academic term became current. Core schedule examples were not added.');
+  }
+  if (current.length === 0) {
+    await transaction.request()
+      .input('termId', sql.Int, termId)
+      .query('UPDATE academic_terms SET is_current = 1 WHERE id = @termId AND is_current = 0');
+  }
+  return requireCurrentDemoTerm(transaction, profile);
+}
+
+async function requireCoreScheduleStudent(transaction, userId, studentId) {
+  const student = await firstRow(transaction.request()
+    .input('userId', sql.Int, userId)
+    .input('studentId', sql.Int, studentId)
+    .query(`SELECT user_account.role, user_account.is_active AS user_active, student.status AS student_status
+      FROM users AS user_account INNER JOIN students AS student ON student.user_id = user_account.id
+      WHERE user_account.id = @userId AND student.id = @studentId LIMIT 1 FOR UPDATE`));
+  if (!student || student.role !== 'student' || Number(student.user_active) !== 1 || student.student_status !== 'active') {
+    throw new DemoSeedError('A reserved demo learner account is not active for student schedule access.');
+  }
+}
+
+async function getOrCreateCoreSection(transaction, termId, name, gradeLevel) {
+  const existing = await firstRow(transaction.request()
+    .input('termId', sql.Int, termId)
+    .input('sectionName', sql.NVarChar(100), name)
+    .query('SELECT id, grade_level FROM sections WHERE academic_term_id = @termId AND name = @sectionName LIMIT 1 FOR UPDATE'));
+  if (existing) {
+    if (existing.grade_level !== gradeLevel) throw new DemoSeedError(`The demo section ${name} is already set to a different grade level.`);
+    return Number(existing.id);
+  }
+  const created = await transaction.request()
+    .input('termId', sql.Int, termId)
+    .input('sectionName', sql.NVarChar(100), name)
+    .input('gradeLevel', sql.NVarChar(50), gradeLevel)
+    .query('INSERT INTO sections (name, grade_level, academic_term_id) VALUES (@sectionName, @gradeLevel, @termId)');
+  return created.insertId;
+}
+
+async function getOrCreateCoreSubject(transaction, item) {
+  const existing = await firstRow(transaction.request()
+    .input('subjectCode', sql.NVarChar(50), item.subjectCode)
+    .query('SELECT id, subject_name, units FROM subjects WHERE subject_code = @subjectCode LIMIT 1 FOR UPDATE'));
+  if (existing) {
+    if (existing.subject_name !== item.subjectName || Number(existing.units) !== 3) {
+      throw new DemoSeedError(`The reserved demo subject ${item.subjectCode} already has different details.`);
+    }
+    return Number(existing.id);
+  }
+  const created = await transaction.request()
+    .input('subjectCode', sql.NVarChar(50), item.subjectCode)
+    .input('subjectName', sql.NVarChar(200), item.subjectName)
+    .input('subjectUnits', sql.Decimal(5, 2), '3.00')
+    .query('INSERT INTO subjects (subject_code, subject_name, units) VALUES (@subjectCode, @subjectName, @subjectUnits)');
+  return created.insertId;
+}
+
+async function ensureCoreSchedule(transaction, scheduleService, registrarId, assignmentId, item) {
+  const existing = await firstRow(transaction.request()
+    .input('assignmentId', sql.Int, assignmentId)
+    .input('dayOfWeek', sql.TinyInt, item.dayOfWeek)
+    .input('startTime', sql.VarChar(5), item.startTime)
+    .query(`SELECT id, TIME_FORMAT(start_time, '%H:%i') AS start_time,
+        TIME_FORMAT(end_time, '%H:%i') AS end_time, room
+      FROM class_schedules WHERE assignment_id = @assignmentId
+        AND day_of_week = @dayOfWeek AND start_time = @startTime LIMIT 1 FOR UPDATE`));
+  if (existing) {
+    if (existing.end_time !== item.endTime || existing.room !== item.room) {
+      throw new DemoSeedError(`The reserved demo schedule for ${item.subjectName} already has different details.`);
+    }
+    return Number(existing.id);
+  }
+  return scheduleService.saveScheduleInTransaction(transaction, registrarId, null, {
+    assignmentId, dayOfWeek: item.dayOfWeek, startTime: item.startTime,
+    endTime: item.endTime, room: item.room
+  });
+}
+
+async function seedCoreScheduleExamples({ transaction, scheduleService, userIds, studentIds, termId, adminId }) {
+  let saved = 0;
+  for (const item of CORE_SCHEDULE_SUBJECTS) {
+    const studentId = studentIds[item.studentKey];
+    await requireCoreScheduleStudent(transaction, userIds[item.studentKey], studentId);
+    const sectionId = await getOrCreateCoreSection(transaction, termId, item.sectionName, item.gradeLevel);
+    const enrollmentId = await ensureEnrollment(transaction, studentId, termId, sectionId, { requireEnrolled: true });
+    const subjectId = await getOrCreateCoreSubject(transaction, item);
+    await ensureStudentSubject(transaction, enrollmentId, subjectId);
+    const assignmentId = await ensureAssignment(transaction, userIds.teacher, termId, sectionId, subjectId, adminId);
+    await ensureCoreSchedule(transaction, scheduleService, userIds.registrar, assignmentId, item);
+    saved += 1;
+  }
+  return saved;
+}
+
 async function ensureGrade(transaction, studentSubjectId, actorId) {
   for (const [period, value] of [['Term 1', '88.00'], ['Term 2', '91.00'], ['Term 3', '90.00'], ['Final Grade', '90.00']]) {
     const existing = await firstRow(transaction.request()
@@ -240,18 +388,24 @@ async function ensureFinanceAccount(transaction, studentId) {
 }
 
 async function runDemoSeed({ password = process.env[SEED_PASSWORD_ENV], passwords = null, accounts = DEMO_USERS,
-  profile = LOCAL_DEMO_PROFILE, oneTime = false, validate = validateTarget, beforeSeed = async () => {},
+  profile = LOCAL_DEMO_PROFILE, oneTime = false, withCoreSchedules = false, validate = validateTarget, beforeSeed = async () => {},
   includeEmails = true, getDatabasePool = getPool, sqlTypes = sql,
   closeDatabasePool = closePool, logger = console } = {}) {
+  if (withCoreSchedules && (oneTime || profile.auditKey !== LOCAL_DEMO_PROFILE.auditKey
+    || profile.schoolYear !== '2026-2027' || profile.term !== 'Term 1')) {
+    throw new DemoSeedError('Core schedule examples are only available for the local 2026-2027 Term 1 demo seed.');
+  }
   validate();
+  const seedAccounts = withCoreSchedules && !accounts.some((account) => account.key === CORE_SCHEDULE_DEMO_ACCOUNT.key)
+    ? [...accounts, CORE_SCHEDULE_DEMO_ACCOUNT] : accounts;
   const passwordHashes = new Map();
   if (passwords) {
-    for (const account of accounts) {
+    for (const account of seedAccounts) {
       passwordHashes.set(account.key, await bcrypt.hash(seedPassword(passwords[account.key]), PASSWORD_ROUNDS));
     }
   } else {
     const passwordHash = await bcrypt.hash(seedPassword(password), PASSWORD_ROUNDS);
-    for (const account of accounts) passwordHashes.set(account.key, passwordHash);
+    for (const account of seedAccounts) passwordHashes.set(account.key, passwordHash);
   }
   const pool = await getDatabasePool();
   const transaction = new sqlTypes.Transaction(pool);
@@ -267,10 +421,11 @@ async function runDemoSeed({ password = process.env[SEED_PASSWORD_ENV], password
         .query("SELECT id FROM audit_logs WHERE entity_type = 'school_demo_seed' AND entity_id = @seedKey LIMIT 1 FOR UPDATE"));
       if (priorSeed) throw new DemoSeedError('The one-time demo seed was already applied to this database.');
     }
+    if (withCoreSchedules) await assertNoConflictingCurrentDemoTerm(transaction, profile);
     await beforeSeed(transaction);
 
     const userIds = {};
-    for (const account of accounts) {
+    for (const account of seedAccounts) {
       userIds[account.key] = await getOrCreateUser(transaction, account, passwordHashes.get(account.key));
       if (account.employeeNo) await ensureStaffProfile(transaction, userIds[account.key], account);
     }
@@ -283,6 +438,22 @@ async function runDemoSeed({ password = process.env[SEED_PASSWORD_ENV], password
     await ensureAssignment(transaction, userIds.teacher, termId, sectionId, subjectId, userIds.admin);
     await ensureGrade(transaction, studentSubjectId, userIds.teacher);
     const financialAccountId = await ensureFinanceAccount(transaction, studentId);
+    let coreScheduleCount = 0;
+    let coreScheduleStudentIds = null;
+    if (withCoreSchedules) {
+      await ensureCurrentDemoTerm(transaction, termId, profile);
+      const grade12Profile = {
+        ...profile, studentNo: 'DEMO-0012', lrn: '999000000012',
+        firstName: 'Demo', lastName: 'Grade 12 Learner', address: 'Demo address'
+      };
+      const grade12StudentId = await getOrCreateStudent(transaction, userIds.studentGrade12, grade12Profile);
+      const scheduleService = createClassScheduleService({ getPool: async () => pool, sql: sqlTypes });
+      coreScheduleCount = await seedCoreScheduleExamples({
+        transaction, scheduleService, userIds,
+        studentIds: { student: studentId, studentGrade12: grade12StudentId }, termId, adminId: userIds.admin
+      });
+      coreScheduleStudentIds = { grade11: studentId, grade12: grade12StudentId };
+    }
 
     const seedAudit = await firstRow(transaction.request()
       .input('seedKey', sql.NVarChar(100), profile.auditKey)
@@ -299,10 +470,14 @@ async function runDemoSeed({ password = process.env[SEED_PASSWORD_ENV], password
     started = false;
     logger.log(`MariaDB demo seed is ready in ${environment.database.database}.`);
     logger.log(includeEmails
-      ? `Demo accounts: ${accounts.map(({ key, email }) => `${key}=${email}`).join(', ')}`
-      : `Demo accounts are ready for roles: ${accounts.map(({ key }) => key).join(', ')}.`);
+      ? `Demo accounts: ${seedAccounts.map(({ key, email }) => `${key}=${email}`).join(', ')}`
+      : `Demo accounts are ready for roles: ${seedAccounts.map(({ key }) => key).join(', ')}.`);
     logger.log(passwords ? 'Each account uses its separately configured password; none are printed.' : `${SEED_PASSWORD_ENV} supplies the shared password; the seed never prints it.`);
-    return { userIds, termId, sectionId, subjectId, studentId, enrollmentId, studentSubjectId, financialAccountId };
+    if (withCoreSchedules) logger.log(`Available: ${coreScheduleCount} fictional Grade 11 and Grade 12 core-subject schedule examples.`);
+    return {
+      userIds, termId, sectionId, subjectId, studentId, enrollmentId, studentSubjectId, financialAccountId,
+      ...(withCoreSchedules ? { coreScheduleCount, coreScheduleStudentIds } : {})
+    };
   } catch (error) {
     if (started) await transaction.rollback().catch(() => {});
     if (error instanceof DemoSeedError) throw error;
@@ -317,13 +492,14 @@ async function runDemoSeed({ password = process.env[SEED_PASSWORD_ENV], password
 
 async function main() {
   try {
-    const { mode } = parseOptions(process.argv.slice(2));
+    const { mode, withCoreSchedules = false } = parseOptions(process.argv.slice(2));
     if (mode === 'dry-run') {
       logger.log('Demo seed dry run passed. It will add five local demo accounts, one term, one section, one subject, one student enrollment, four grades, and a zero-balance finance account.');
+      if (withCoreSchedules) logger.log('Optional core-schedule mode also seeds one Grade 12 demo student and six fictional Grade 11/12 schedules in the local 2026-2027 Term 1. It uses that term only when it is the sole current term, or creates it as current when no term is current.');
       return;
     }
     validateTarget();
-    await runDemoSeed();
+    await runDemoSeed({ withCoreSchedules });
   } catch (error) {
     console.error(error instanceof DemoSeedError ? error.message : 'Demo seed failed. Check environment and MariaDB setup.');
     process.exitCode = 1;

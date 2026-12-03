@@ -373,71 +373,74 @@ function createClassScheduleService({
     return result.recordset || [];
   }
 
-  async function saveSchedule(actorInput, scheduleInput, input) {
+  async function saveScheduleInTransaction(transaction, actorInput, scheduleInput, input) {
     const actorId = positiveId(actorInput);
     const scheduleId = scheduleInput === null ? null : positiveId(scheduleInput);
     if (!actorId || (scheduleInput !== null && !scheduleId)) throw new ClassScheduleError('Choose a valid class schedule.');
     const values = validateSchedule(input);
-    return runTransaction(async (transaction) => {
-      const registrarId = await requireRegistrar(transaction, actorId);
-      let current = null;
-      if (scheduleId) {
-        const existing = await transaction.request().input('scheduleId', sql.Int, scheduleId)
-        .query(`SELECT id, assignment_id, day_of_week, start_time, end_time, room
-            FROM class_schedules WHERE id = @scheduleId FOR UPDATE`);
-        current = existing.recordset?.[0];
-        if (!current) throw new ClassScheduleError('Class schedule not found.', 404);
-      }
+    const registrarId = await requireRegistrar(transaction, actorId);
+    if (scheduleId) {
+      const existing = await transaction.request().input('scheduleId', sql.Int, scheduleId)
+        .query(`SELECT id FROM class_schedules WHERE id = @scheduleId FOR UPDATE`);
+      if (!existing.recordset?.[0]) throw new ClassScheduleError('Class schedule not found.', 404);
+    }
 
-      const assignment = await getActiveAssignment(transaction.request(), values.assignmentId, true);
-      await validateAssignmentContext(assignment, values);
+    const assignment = await getActiveAssignment(transaction.request(), values.assignmentId, true);
+    await validateAssignmentContext(assignment, values);
 
-      const conflictResult = await conflictQuery(transaction.request(), {
-        sql,
-        ...values,
-        scheduleId,
-        sectionId: assignment.section_id,
-        teacherId: assignment.teacher_id,
-        academicTermId: assignment.academic_term_id
-      }, true);
-      if (conflictResult.recordset?.length) {
-        const rows = conflictResult.recordset;
-        const conflictsTruncated = rows.length > MAX_CONFLICT_RESULTS;
-        const conflicts = toConflictDetails(rows.slice(0, MAX_CONFLICT_RESULTS));
-        const message = `${conflictsMessage(conflictsTruncated)}${values.room ? '' : ' Room conflicts were not checked because no room was entered.'}`;
-        throw new ClassScheduleError(message, 409, {
-          conflicts,
-          conflictsTruncated
-        });
-      }
-
-      const request = transaction.request()
-        .input('assignmentId', sql.Int, values.assignmentId)
-        .input('dayOfWeek', sql.TinyInt, values.dayOfWeek)
-        .input('startTime', sql.VarChar(5), values.startTime)
-        .input('endTime', sql.VarChar(5), values.endTime)
-        .input('room', sql.NVarChar(80), values.room)
-        .input('registrarId', sql.Int, registrarId);
-      let savedId = scheduleId;
-      if (scheduleId) {
-        await request.input('scheduleId', sql.Int, scheduleId).query(`UPDATE class_schedules
-          SET assignment_id = @assignmentId, day_of_week = @dayOfWeek,
-            start_time = @startTime, end_time = @endTime, room = @room,
-            updated_at = UTC_TIMESTAMP(6)
-          WHERE id = @scheduleId`);
-      } else {
-        const inserted = await request.query(`INSERT INTO class_schedules
-          (assignment_id, day_of_week, start_time, end_time, room, created_by)
-          VALUES (@assignmentId, @dayOfWeek, @startTime, @endTime, @room, @registrarId)`);
-        savedId = inserted.insertId;
-        if (!savedId) throw new Error('Schedule insert returned no identifier.');
-      }
-      await writeAudit(transaction, registrarId, scheduleId ? 'class_schedule_updated' : 'class_schedule_created', savedId, {
-        assignmentId: values.assignmentId, dayOfWeek: values.dayOfWeek,
-        startTime: values.startTime, endTime: values.endTime, room: values.room
+    const conflictResult = await conflictQuery(transaction.request(), {
+      sql,
+      ...values,
+      scheduleId,
+      sectionId: assignment.section_id,
+      teacherId: assignment.teacher_id,
+      academicTermId: assignment.academic_term_id
+    }, true);
+    if (conflictResult.recordset?.length) {
+      const rows = conflictResult.recordset;
+      const conflictsTruncated = rows.length > MAX_CONFLICT_RESULTS;
+      const conflicts = toConflictDetails(rows.slice(0, MAX_CONFLICT_RESULTS));
+      const message = `${conflictsMessage(conflictsTruncated)}${values.room ? '' : ' Room conflicts were not checked because no room was entered.'}`;
+      throw new ClassScheduleError(message, 409, {
+        conflicts,
+        conflictsTruncated
       });
-      return savedId;
+    }
+
+    const request = transaction.request()
+      .input('assignmentId', sql.Int, values.assignmentId)
+      .input('dayOfWeek', sql.TinyInt, values.dayOfWeek)
+      .input('startTime', sql.VarChar(5), values.startTime)
+      .input('endTime', sql.VarChar(5), values.endTime)
+      .input('room', sql.NVarChar(80), values.room)
+      .input('registrarId', sql.Int, registrarId);
+    let savedId = scheduleId;
+    if (scheduleId) {
+      await request.input('scheduleId', sql.Int, scheduleId).query(`UPDATE class_schedules
+        SET assignment_id = @assignmentId, day_of_week = @dayOfWeek,
+          start_time = @startTime, end_time = @endTime, room = @room,
+          updated_at = UTC_TIMESTAMP(6)
+        WHERE id = @scheduleId`);
+    } else {
+      const inserted = await request.query(`INSERT INTO class_schedules
+        (assignment_id, day_of_week, start_time, end_time, room, created_by)
+        VALUES (@assignmentId, @dayOfWeek, @startTime, @endTime, @room, @registrarId)`);
+      savedId = inserted.insertId;
+      if (!savedId) throw new Error('Schedule insert returned no identifier.');
+    }
+    await writeAudit(transaction, registrarId, scheduleId ? 'class_schedule_updated' : 'class_schedule_created', savedId, {
+      assignmentId: values.assignmentId, dayOfWeek: values.dayOfWeek,
+      startTime: values.startTime, endTime: values.endTime, room: values.room
     });
+    return savedId;
+  }
+
+  async function saveSchedule(actorInput, scheduleInput, input) {
+    const actorId = positiveId(actorInput);
+    const scheduleId = scheduleInput === null ? null : positiveId(scheduleInput);
+    if (!actorId || (scheduleInput !== null && !scheduleId)) throw new ClassScheduleError('Choose a valid class schedule.');
+    validateSchedule(input);
+    return runTransaction((transaction) => saveScheduleInTransaction(transaction, actorId, scheduleId, input));
   }
 
   async function deleteSchedule(actorInput, scheduleInput) {
@@ -464,7 +467,7 @@ function createClassScheduleService({
     });
   }
 
-  return { listRegistrarWorkspace, getOwnStudentSchedule, previewScheduleConflicts, saveSchedule, deleteSchedule };
+  return { listRegistrarWorkspace, getOwnStudentSchedule, previewScheduleConflicts, saveSchedule, saveScheduleInTransaction, deleteSchedule };
 }
 
 module.exports = { ClassScheduleError, createClassScheduleService, positiveId, validateSchedule };
