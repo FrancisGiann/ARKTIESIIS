@@ -35,6 +35,7 @@ const { createFinanceService } = require('../services/financeService');
 const { createAnnualFinanceCasesService } = require('../services/annualFinanceCasesService');
 const { createAnnualFinanceReportsService } = require('../services/annualFinanceReportsService');
 const { createTeacherGradeSubmissionService, TeacherGradeSubmissionError } = require('../services/teacherGradeSubmissionService');
+const { getTeacherGradeDemoWorkbookUnavailableMessage } = require('../services/teacherGradeDemoWorkbookService');
 const { createGradeImportService } = require('../services/gradeImportService');
 const { createAccountService, normalizeEmail } = require('../services/accountService');
 const { createAccountInvitationService, maskEmail: maskInvitationEmail } = require('../services/accountInvitationService');
@@ -682,7 +683,10 @@ function createRouter({ getPool = defaultGetPool, sql = defaultSql, environment 
     res.set('Cache-Control', 'private, no-store');
     try {
       const assignment = await teacherSubmissions.getTeacherAssignment(req.authUser.id, req.params.assignmentId);
-      return res.render('dashboards/teacher-class', { title: 'Class overview', assignment });
+      return res.render('dashboards/teacher-class', {
+        title: 'Class overview', assignment,
+        demoWorkbookMessage: getTeacherGradeDemoWorkbookUnavailableMessage(assignment)
+      });
     } catch (error) {
       if (error instanceof TeacherGradeSubmissionError) {
         return res.status(error.status).render('error', { title: 'Class unavailable', message: error.message });

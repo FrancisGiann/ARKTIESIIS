@@ -328,7 +328,7 @@ function createTeacherGradeSubmissionService({
     return result.recordset || [];
   }
 
-  async function getTeacherAssignment(actorId, assignmentIdValue) {
+  async function getTeacherAssignment(actorId, assignmentIdValue, { includeLrnForWorkbook = false } = {}) {
     const assignmentId = normalizeId(assignmentIdValue);
     if (!assignmentId) throw new TeacherGradeSubmissionError('Assigned class not found.', 404);
     return runTransaction(async (transaction) => {
@@ -354,7 +354,7 @@ function createTeacherGradeSubmissionService({
       if (!assignment) throw new TeacherGradeSubmissionError('Assigned class not found.', 404);
       const roster = await transaction.request().input('termId', sql.Int, assignment.academic_term_id)
         .input('sectionId', sql.Int, assignment.section_id).input('subjectId', sql.Int, assignment.subject_id)
-        .query(`SELECT st.student_no, st.first_name, st.middle_name, st.last_name, st.suffix
+        .query(`SELECT st.student_no, ${includeLrnForWorkbook ? 'st.lrn, ' : ''}st.first_name, st.middle_name, st.last_name, st.suffix
         FROM enrollments AS e
         INNER JOIN students AS st ON st.id = e.student_id AND st.status = 'active'
         INNER JOIN student_subjects AS ss ON ss.enrollment_id = e.id AND ss.subject_id = @subjectId

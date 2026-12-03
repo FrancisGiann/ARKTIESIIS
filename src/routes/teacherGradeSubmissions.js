@@ -4,6 +4,12 @@ const path = require('node:path');
 const { ensureCsrfToken, hasValidCsrfToken } = require('../middleware/auth');
 const { requireRole } = require('../middleware/roles');
 const { GradeImportError } = require('../services/gradeImportService');
+const {
+  createTeacherGradeDemoWorkbook,
+  getTeacherGradeDemoWorkbookUnavailableMessage,
+  SCHOOL_YEAR,
+  XLSX_MIME: DEMO_WORKBOOK_MIME
+} = require('../services/teacherGradeDemoWorkbookService');
 const { TeacherGradeSubmissionError } = require('../services/teacherGradeSubmissionService');
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -30,6 +36,7 @@ function createTeacherGradeSubmissionRouter({ gradeImportService, teacherGradeSu
   async function renderAssignment(req, res, assignmentId, { status = 200, preview = null, previewPage = 1, error = null } = {}) {
     try {
       const assignment = await service.getTeacherAssignment(req.authUser.id, assignmentId);
+      const demoWorkbookMessage = getTeacherGradeDemoWorkbookUnavailableMessage(assignment);
       if (preview && (String(preview.academicTermId) !== String(assignment.academic_term_id)
         || preview.schoolYear !== assignment.school_year || preview.gradeLevel !== assignment.grade_level
         || preview.sectionName !== assignment.section_name || preview.subjectName !== assignment.subject_name)) {
@@ -48,6 +55,7 @@ function createTeacherGradeSubmissionRouter({ gradeImportService, teacherGradeSu
       return res.status(status).render('records/teacher-grade-upload', {
         title: 'Submit Class Grades', currentUser: req.authUser, csrfToken: ensureCsrfToken(req),
         assignment, contextKey: context?.key || '', preview,
+        demoWorkbookMessage,
         previewPageRows: preview ? previewRows.slice(start, start + PREVIEW_PAGE_SIZE) : [],
         previewPagination: preview ? {
           page, totalPages, totalRecords: previewRows.length,
@@ -91,6 +99,29 @@ function createTeacherGradeSubmissionRouter({ gradeImportService, teacherGradeSu
         return renderAssignment(req, res, req.params.assignmentId, { status: error.status, error: error.message });
       }
       return res.status(503).render('error', { title: 'Service Unavailable', message: 'The workbook preview could not be loaded.' });
+    }
+  });
+
+  router.get('/:assignmentId/demo-workbook', async (req, res) => {
+    try {
+      const assignment = await service.getTeacherAssignment(req.authUser.id, req.params.assignmentId, {
+        includeLrnForWorkbook: true
+      });
+      const workbook = await createTeacherGradeDemoWorkbook(assignment);
+      return res.status(200)
+        .set('Content-Type', DEMO_WORKBOOK_MIME)
+        .set('Content-Disposition', `attachment; filename="ARKTIESIIS-Demo-Grade-Workbook-SY-${SCHOOL_YEAR}.xlsx"`)
+        .set('Content-Length', String(workbook.buffer.length))
+        .send(workbook.buffer);
+    } catch (error) {
+      if (isUploadError(error)) {
+        return res.status(error.status).render('error', {
+          title: error.status === 404 ? 'Not Found' : 'Demo Workbook Unavailable', message: error.message
+        });
+      }
+      return res.status(503).render('error', {
+        title: 'Service Unavailable', message: 'The demo workbook could not be created.'
+      });
     }
   });
 

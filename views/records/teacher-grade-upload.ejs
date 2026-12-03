@@ -3,6 +3,15 @@
   <a class="context-back" href="/teacher" aria-label="Back to my classes" title="Back to my classes">&#8592;</a>
   <section class="dashboard-heading"><div><h1>Submit class grades</h1><p><%= assignment.school_year %> · <%= assignment.term %> · <%= formatStudentPlacement(assignment.grade_level, assignment.section_name) %> · <%= assignment.subject_code %> — <%= assignment.subject_name %></p></div></section>
   <% if (error) { %><p class="form-alert" role="alert"><%= error %></p><% } %>
+  <section class="admin-section" aria-labelledby="demo-workbook-title">
+    <div class="admin-section__heading"><div><h2 id="demo-workbook-title">ARKTIESIIS demo workbook</h2><p>This generated workbook uses the existing SY 2026–2027 importer layout. It is not an official DepEd E-Class Record.</p></div></div>
+    <% if (typeof demoWorkbookMessage === 'undefined' || !demoWorkbookMessage) { %>
+      <a class="button button--secondary button--align-start" href="/teacher/grades/<%= assignment.assignment_id %>/demo-workbook">Download ARKTIESIIS demo workbook (.xlsx)</a>
+      <p class="field-help">The active class roster is prefilled. Enter all four grades yourself; Final Grade is not calculated. Recalculate and save in Excel before uploading. The registrar must approve the workbook before grades are written.</p>
+    <% } else { %>
+      <p class="empty-state"><%= demoWorkbookMessage %></p>
+    <% } %>
+  </section>
   <% if (assignment.latest_submission_status) { %>
     <p class="record-status <%= assignment.latest_submission_status === 'approved' ? 'record-status--valid' : assignment.latest_submission_status === 'pending' ? 'record-status--pending' : 'record-status--archived' %>">Current workbook: <%= assignment.latest_submission_status.replaceAll('_', ' ') %><% if (assignment.latest_revision_number) { %> · revision <%= assignment.latest_revision_number %><% } %></p>
     <% if (assignment.latest_submission_id) { %><p><a href="/teacher/grades/submissions/<%= assignment.latest_submission_id %>">View my latest submission</a></p><% } %>

@@ -7,7 +7,14 @@
   <section class="admin-section" aria-labelledby="class-grade-title">
     <div class="admin-section__heading"><div><h2 id="class-grade-title">Grades</h2><p><%= assignment.latest_submission_status ? `Latest workbook: ${assignment.latest_submission_status.replaceAll('_', ' ')}` : 'No workbook submitted yet' %></p></div></div>
     <% const canSubmit = !assignment.latest_submission_status || assignment.latest_submission_status === 'correction_requested'; %>
-    <a class="button button--primary" href="<%= canSubmit || !assignment.latest_submission_id ? `/teacher/grades/${assignment.assignment_id}` : `/teacher/grades/submissions/${assignment.latest_submission_id}` %>"><%= assignment.latest_submission_status === 'correction_requested' ? 'Submit corrected grades' : canSubmit ? 'Submit grades' : 'View grade submission' %></a>
+    <div class="admin-form-actions">
+      <a class="button button--primary" href="<%= canSubmit || !assignment.latest_submission_id ? `/teacher/grades/${assignment.assignment_id}` : `/teacher/grades/submissions/${assignment.latest_submission_id}` %>"><%= assignment.latest_submission_status === 'correction_requested' ? 'Submit corrected grades' : canSubmit ? 'Submit grades' : 'View grade submission' %></a>
+      <% if (typeof demoWorkbookMessage === 'undefined' || !demoWorkbookMessage) { %>
+        <a class="button button--secondary" href="/teacher/grades/<%= assignment.assignment_id %>/demo-workbook">Download ARKTIESIIS demo workbook</a>
+      <% } else { %>
+        <p class="empty-state"><%= demoWorkbookMessage %></p>
+      <% } %>
+    </div>
   </section>
   <section class="admin-section" aria-labelledby="class-schedule-title">
     <div class="admin-section__heading"><div><h2 id="class-schedule-title">Weekly schedule</h2></div></div>

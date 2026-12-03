@@ -58,6 +58,7 @@ New applicants and continuing students use the school's required paper form. A l
 
 ## Teacher
 - Open only currently active term/section/subject assignments and the roster currently enrolled in each assigned context.
+- Download an ARKTIESIIS demo workbook for an active own assignment in SY 2026–2027. The clearly labeled demo workbook pre-fills its class context and roster, leaves Term 1–3 and Final Grade blank for teacher entry, and is not an official DepEd E-Class Record. Download is unavailable for an empty roster or more than 100 students; the teacher must recalculate and save in Excel before upload.
 - Upload and preview the corrected SSHS E-Class Record workbook for SY 2026–2027. The original workbook and parsed snapshot are retained privately for authorized review.
 - A teacher submission never writes grades. The registrar must approve after current roster, enrollment, subject, and grade state are rechecked transactionally. Teachers can submit a revision only after a correction request.
 - Access only the teacher's own submission history and workbook while their account and assignment remain active. A revoked assignment or inactive account ends teacher access.

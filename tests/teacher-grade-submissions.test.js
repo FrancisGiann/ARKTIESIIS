@@ -665,6 +665,7 @@ test('teacher upload, preview, durable submission, and registrar approval routes
       assert.match(classHtml, /Monday/);
       assert.match(classHtml, /08:00–09:00/);
       assert.match(classHtml, /href="\/teacher\/grades\/12"/);
+      assert.match(classHtml, /href="\/teacher\/grades\/12\/demo-workbook">Download ARKTIESIIS demo workbook<\/a>/);
       assert.equal((await fetch(`${baseUrl}/teacher/classes/999`, { headers: { cookie: teacherCookie } })).status, 404);
       const otherTeacherCookie = await signIn(baseUrl, 'other-teacher@example.edu');
       assert.equal((await fetch(`${baseUrl}/teacher/classes/12`, { headers: { cookie: otherTeacherCookie } })).status, 404);
@@ -680,6 +681,7 @@ test('teacher upload, preview, durable submission, and registrar approval routes
       const uploadPage = await fetch(`${baseUrl}/teacher/grades/12`, { headers: { cookie: teacherCookie } });
       assert.equal(uploadPage.status, 200);
       const uploadHtml = await uploadPage.text();
+      assert.match(uploadHtml, /href="\/teacher\/grades\/12\/demo-workbook">Download ARKTIESIIS demo workbook \(\.xlsx\)<\/a>/);
       const token = csrfFrom(uploadHtml);
       const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
       const missingCsrf = new FormData();
@@ -753,6 +755,8 @@ test('teacher upload, preview, durable submission, and registrar approval routes
       assert.match(unscheduledHtml, /Submit corrected grades/);
       assert.match(unscheduledHtml, /No class time has been scheduled yet/);
       assert.match(unscheduledHtml, /No active students are enrolled/);
+      assert.match(unscheduledHtml, /A demo workbook is unavailable because this assignment has no active enrolled students/);
+      assert.doesNotMatch(unscheduledHtml, /href="\/teacher\/grades\/12\/demo-workbook"/);
       const ownSubmission = await fetch(`${baseUrl}/teacher/grades/submissions/${SUBMISSION_ID}`, { headers: { cookie: teacherCookie } });
       assert.equal(ownSubmission.status, 200);
       const download = await fetch(`${baseUrl}/teacher/grades/submissions/${SUBMISSION_ID}/workbook`, { headers: { cookie: teacherCookie } });
