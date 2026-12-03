@@ -7,6 +7,7 @@ const { PreEnrollmentError, RECEIPT_REQUIREMENTS, PRIOR_GRADE_LEVELS, SEX_VALUES
 const { latestBirthDate } = require('../services/studentRecordsService');
 const { validStudentActivationIdentity } = require('../utils/temporaryPassword');
 const { PROGRAM_CATALOG, TRACKS } = require('../utils/paperProgramCatalog');
+const { safeErrorDiagnostics } = require('../utils/safeErrorDiagnostics');
 
 const DEFAULT_SCHOOL_YEAR = '2027-2028';
 const FORM_ERROR_FIELDS = Object.freeze({
@@ -86,7 +87,7 @@ function recordFormValues(record) {
   };
 }
 
-function createPreEnrollmentRouter({ getPool, sql, preEnrollmentService } = {}) {
+function createPreEnrollmentRouter({ getPool, sql, preEnrollmentService, logger = console } = {}) {
   const router = express.Router();
   const service = preEnrollmentService || createPreEnrollmentService({ getPool, sql });
   const privateHeaders = (res) => res.set('Cache-Control', 'private, no-store');
@@ -201,7 +202,19 @@ function createPreEnrollmentRouter({ getPool, sql, preEnrollmentService } = {}) 
           errorFields: [...error.fields, error.field].filter(Boolean), staleVersion: error.status === 409 && /This record changed after the form was opened/.test(error.message), values: req.body || {} }); }
         catch { return res.status(error.status).render('error', { title: 'Pre-enrollment record', message: error.message }); }
       }
-      return res.status(503).render('error', { title: 'Pre-enrollment unavailable', message: 'The paper pre-enrollment record could not be updated.' });
+      const incidentId = crypto.randomUUID();
+      try {
+        const activeLogger = req.app.get('logger') || logger;
+        activeLogger.error?.('Pre-enrollment record update failed', {
+          incidentId,
+          operation: 'pre_enrollment.update',
+          ...safeErrorDiagnostics(error)
+        });
+      } catch { /* Logging must not replace the safe save response. */ }
+      return privateHeaders(res).status(503).render('error', {
+        title: 'Pre-enrollment save unconfirmed',
+        message: `We could not confirm whether this update was saved. Check the record before retrying. Support reference: ${incidentId}.`
+      });
     }
   });
   router.post('/:id/discard', async (req, res) => {

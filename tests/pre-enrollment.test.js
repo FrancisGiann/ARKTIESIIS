@@ -503,6 +503,64 @@ test('pre-enrollment rejects a future birth date submitted directly to the serve
   }
 });
 
+test('unexpected edit errors return an unconfirmed-save reference and log only safe database diagnostics', async () => {
+  const csrfToken = 'c'.repeat(64);
+  const savedLogs = [];
+  const secretMessage = 'synthetic raw query and student data must not leak';
+  const logger = { error(...args) { savedLogs.push(args); } };
+  const service = {
+    async update() {
+      const error = new Error(secretMessage);
+      error.code = 'ER_PARSE_ERROR';
+      error.errno = 1064;
+      error.sqlState = '42000';
+      error.sqlMessage = secretMessage;
+      throw error;
+    }
+  };
+  const app = express();
+  app.set('views', path.resolve(__dirname, '../views'));
+  app.set('view engine', 'ejs');
+  app.use(express.urlencoded({ extended: false }));
+  app.use((req, res, next) => {
+    req.authUser = { id: 2, email: 'front-desk@test.invalid', role: 'front_desk' };
+    req.session = { csrfToken };
+    res.locals.currentUser = req.authUser;
+    res.locals.csrfToken = csrfToken;
+    res.locals.navigationItems = [];
+    res.locals.navigationGroups = [];
+    next();
+  });
+  app.use('/pre-enrollments', requireRole('front_desk'), createPreEnrollmentRouter({ preEnrollmentService: service, logger }));
+  const server = await new Promise((resolve) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); });
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/pre-enrollments/a342bc01-2a68-4f19-a7fd-4d5bb1d83260`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ _csrf: csrfToken, version: '1' })
+    });
+    const html = await response.text();
+    assert.equal(response.status, 503);
+    assert.match(html, /could not confirm whether this update was saved/i);
+    assert.match(html, /Support reference: [0-9a-f-]{36}/i);
+    assert.match(response.headers.get('cache-control') || '', /private, no-store/i);
+    assert.doesNotMatch(html, new RegExp(secretMessage));
+    assert.equal(savedLogs.length, 1);
+    const details = savedLogs[0][1];
+    assert.match(details.incidentId, /^[0-9a-f-]{36}$/i);
+    const { sourceLocation, ...diagnostics } = details;
+    if (sourceLocation) assert.match(sourceLocation, /^src\/routes\/preEnrollments\.js:\d+:\d+$/);
+    assert.deepEqual({ ...diagnostics, incidentId: '<support-reference>' }, {
+      incidentId: '<support-reference>',
+      operation: 'pre_enrollment.update', errorName: 'Error', errorCode: 'ER_PARSE_ERROR',
+      errorNumber: 1064, sqlState: '42000'
+    });
+    assert.equal(details.sqlMessage, undefined);
+    assert.equal(details.message, undefined);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test('pre-enrollment person fields reject numeric garbage and accept legitimate Unicode names', () => {
   const valid = normalizeRecord(readyInput({
     facebookName: 'J. Ari 204', emergencyContactPerson: 'José O’Neill', emergencyContactRelationship: 'Legal guardian',
@@ -1016,6 +1074,31 @@ test('pre-enrollment Draft transaction defers missing readmission evaluation wit
     lrn: learner.lrn, idempotencyKey: 'a342bc01-2a68-4f19-a7fd-4d5bb1d83266' }), /already has an annual record/);
   assert.equal(duplicate.queries.some(({ statement }) => statement.startsWith('INSERT INTO pre_enrollments')), false,
     'same-year duplicate guards remain active for Drafts');
+});
+
+test('continuous-history alert names the matched prior school year and only asks to remove an attached evaluation', async () => {
+  const learner = { id: 44, lrn: '012345678901' };
+  const history = [{ school_year: '2026-2027', intake_status: 'enrolled', has_departure: 0 }];
+  const newApplicant = createPreEnrollmentTransactionHarness({ students: [learner], history });
+  await assert.rejects(newApplicant.service.create(1, { schoolYear: '2027-2028', status: 'draft', applicantKind: 'new',
+    lrn: learner.lrn, idempotencyKey: 'a342bc01-2a68-4f19-a7fd-4d5bb1d83268' }), (error) => {
+    assert.equal(error.field, 'applicantKind');
+    assert.equal(error.message,
+      'This LRN already has an Ark enrollment for 2026–2027. Select Continuing student under Applicant status.');
+    return true;
+  });
+
+  const evaluation = { id: 'c342bc01-2a68-4f19-a7fd-4d5bb1d83261', applicant_lrn: learner.lrn, student_id: learner.id,
+    school_year: '2027-2028', target_grade_level: 'Grade 11', status: 'accepted', version: 4, curriculum_review_status: 'resolved' };
+  const returnApplicant = createPreEnrollmentTransactionHarness({ evaluation, students: [learner], history });
+  await assert.rejects(returnApplicant.service.create(1, { schoolYear: '2027-2028', status: 'draft', applicantKind: 'readmission',
+    lrn: learner.lrn, readmissionEvaluationBinding: `${evaluation.id}@4`,
+    idempotencyKey: 'a342bc01-2a68-4f19-a7fd-4d5bb1d83269' }), (error) => {
+    assert.equal(error.field, 'readmissionEvaluationBinding');
+    assert.equal(error.message,
+      'This LRN already has an Ark enrollment for 2026–2027. Select Continuing student under Applicant status and remove the attached return evaluation.');
+    return true;
+  });
 });
 
 test('Ready record updates preserve their status without an action and allow only an explicit Draft action to downgrade', async () => {

@@ -589,7 +589,12 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
       && !(latest.has_departure === true || latest.has_departure === 1));
     if (continuous) {
       if (record.applicantKind !== 'continuing' || record.readmissionEvaluationId) {
-        throw new PreEnrollmentError('Previous-year participation shows continuous progression. Use Continuing and remove any return evaluation.', 409,
+        const previousSchoolYear = String(latest.school_year).replace('-', '–');
+        const statusInstruction = record.applicantKind === 'continuing'
+          ? 'Remove the attached return evaluation.'
+          : `Select Continuing student under Applicant status${record.readmissionEvaluationId
+            ? ' and remove the attached return evaluation' : ''}.`;
+        throw new PreEnrollmentError(`This LRN already has an Ark enrollment for ${previousSchoolYear}. ${statusInstruction}`, 409,
           record.readmissionEvaluationId ? 'readmissionEvaluationBinding' : 'applicantKind');
       }
       return;
@@ -886,11 +891,20 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
         .input('readmissionEvaluationId', sql.Char(36), record.readmissionEvaluationId)
         .input('readmissionEvaluationVersion', sql.Int, record.readmissionEvaluationVersion);
       bindRecordFields(request, record);
-      const changed = await request.query(`UPDATE pre_enrollments SET ${FIELD_SPEC.map(([column, name]) => `${column} = @${name}`).join(', ')},
-          student_signature_present = @signaturePresent, readmission_evaluation_id = @readmissionEvaluationId,
-          readmission_evaluation_version = @readmissionEvaluationVersion, status = @status, version = @nextVersion,
-          updated_by = @actorId, updated_at = UTC_TIMESTAMP(3)
-        WHERE id = @recordId AND version = @expectedVersion AND status <> 'enrollment_started'`);
+      let changed;
+      try {
+        changed = await request.query(`UPDATE pre_enrollments SET ${FIELD_SPEC.map(([column, name]) => `${column} = @${name}`).join(', ')},
+            student_signature_present = @signaturePresent, readmission_evaluation_id = @readmissionEvaluationId,
+            readmission_evaluation_version = @readmissionEvaluationVersion, status = @status, version = @nextVersion,
+            updated_by = @actorId, updated_at = UTC_TIMESTAMP(3)
+          WHERE id = @recordId AND version = @expectedVersion AND status <> 'enrollment_started'`);
+      } catch (error) {
+        if (isDuplicateKeyError(error)) {
+          throw new PreEnrollmentError('A record with this school year and complete LRN already exists.', 409, null,
+            ['schoolYear', 'lrn']);
+        }
+        throw error;
+      }
       if (changed.rowsAffected?.[0] !== 1) throw new PreEnrollmentError('This record changed or was opened for enrollment. Reload before saving.', 409);
       await saveReceipts(transaction, recordId, record.receipts);
       const receiptChangedFields = await writeRevisions(transaction, recordId, actor.id, current, record, beforeReceipts, record.receipts);
