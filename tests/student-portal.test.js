@@ -139,7 +139,7 @@ test('student pages are separate, read-only destinations bound to the authentica
     const cookie = await signIn(baseUrl, 'student');
     const destinations = [
       ['/student?studentId=999&userId=888', /Today's classes/, /href="\/student\/schedule"/],
-      ['/student/schedule?studentId=999', /<h1>My class schedule<\/h1>/, /08:00–09:00/],
+      ['/student/schedule?studentId=999', /<h1>My class schedule<\/h1>/, /Grade 11 · STEM A · 2026-2027 · First · Section timetable[\s\S]*?08:00–09:00/],
       ['/student/grades?studentId=999', /<h1>My grades<\/h1>/, /92/],
       ['/student/finance?studentId=999', /<h1>Fees and payments<\/h1>/, /₱4,990\.00/],
       ['/student/records?studentId=999', /<h1>My profile and enrollment history<\/h1>/, /2026-2027 · First/]

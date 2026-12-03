@@ -30,7 +30,7 @@ async function buildDisposableSchema(connection) {
   }
 }
 
-test('local core schedule seed is current-term safe, repeatable, and visible to both demo students', {
+test('local section timetable appears for newly enrolled learners without subject links and stays within their placement', {
   skip: !socketPath && 'Set ARKTIESIIS_CORE_SCHEDULE_TEST_SOCKET to an isolated MariaDB socket under /tmp.'
 }, async (t) => {
   assert.equal(path.isAbsolute(socketPath), true, 'the test socket must be absolute');
@@ -86,6 +86,36 @@ test('local core schedule seed is current-term safe, repeatable, and visible to 
   await assertOwnSchedule(first.userIds.studentGrade12, 12, [
     'Statistics and Probability', 'Media and Information Literacy', 'Introduction to Philosophy of the Human Person'
   ]);
+
+  const [[termRow]] = await rawPool.execute("SELECT id FROM academic_terms WHERE school_year = '2026-2027' AND term = 'Term 1'");
+  const [[grade11Section]] = await rawPool.execute(`SELECT id FROM sections WHERE academic_term_id = ?
+    AND grade_level = 'Grade 11' AND name = 'Demo Section A'`, [Number(termRow.id)]);
+  const [emptySectionResult] = await rawPool.execute(`INSERT INTO sections (name, grade_level, academic_term_id)
+    VALUES ('Demo Section C', 'Grade 11', ?)`, [Number(termRow.id)]);
+  async function createFixtureLearner(number, sectionId, enrollmentStatus = 'enrolled') {
+    const [userResult] = await rawPool.execute(`INSERT INTO users (email, password_hash, role, is_active)
+      VALUES (?, 'integration-only-password-hash', 'student', 1)`, [`section-schedule-${number}@example.test`]);
+    const [studentResult] = await rawPool.execute(`INSERT INTO students
+      (user_id, student_no, lrn, first_name, last_name, status)
+      VALUES (?, ?, ?, ?, ?, 'active')`, [Number(userResult.insertId), `SCHEDULE-${number}`,
+      `999000000${String(number).padStart(3, '0')}`, 'Section', `Learner ${number}`]);
+    await rawPool.execute(`INSERT INTO enrollments
+      (student_id, academic_term_id, section_id, enrollment_status, finalized_at)
+      VALUES (?, ?, ?, ?, IF(? = 'enrolled', UTC_TIMESTAMP(6), NULL))`, [Number(studentResult.insertId),
+      Number(termRow.id), sectionId, enrollmentStatus, enrollmentStatus]);
+    return Number(userResult.insertId);
+  }
+  const newlyEnrolledUserId = await createFixtureLearner(101, Number(grade11Section.id));
+  const [[newEnrollment]] = await rawPool.execute(`SELECT enrollment.id FROM enrollments AS enrollment
+    INNER JOIN students AS student ON student.id = enrollment.student_id WHERE student.user_id = ?`, [newlyEnrolledUserId]);
+  const [[subjectLinkCount]] = await rawPool.execute('SELECT COUNT(*) AS count FROM student_subjects WHERE enrollment_id = ?', [Number(newEnrollment.id)]);
+  assert.equal(Number(subjectLinkCount.count), 0, 'the just-enrolled fixture intentionally has no student-subject rows');
+  await assertOwnSchedule(newlyEnrolledUserId, 11, ['Oral Communication', 'General Mathematics', 'Physical Education and Health']);
+
+  const pendingLearnerUserId = await createFixtureLearner(102, Number(grade11Section.id), 'pending_payment');
+  assert.deepEqual(await scheduleService.getOwnStudentSchedule(pendingLearnerUserId), [], 'pending placement does not show the published section timetable');
+  const unassignedSectionUserId = await createFixtureLearner(103, Number(emptySectionResult.insertId));
+  assert.deepEqual(await scheduleService.getOwnStudentSchedule(unassignedSectionUserId), [], 'a different section without published times sees no other section schedule');
 
   const second = await runDemoSeed(seedOptions);
   assert.equal(second.coreScheduleCount, 6);

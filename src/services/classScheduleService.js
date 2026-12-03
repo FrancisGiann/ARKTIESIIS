@@ -362,8 +362,6 @@ function createClassScheduleService({
         INNER JOIN academic_terms AS term ON term.id = enrollment.academic_term_id AND term.is_current = 1
         INNER JOIN teacher_assignments AS assignment ON assignment.academic_term_id = enrollment.academic_term_id
           AND assignment.section_id = enrollment.section_id AND assignment.is_active = 1
-        INNER JOIN student_subjects AS enrolled_subject ON enrolled_subject.enrollment_id = enrollment.id
-          AND enrolled_subject.subject_id = assignment.subject_id
         INNER JOIN class_schedules AS schedule ON schedule.assignment_id = assignment.id
         INNER JOIN sections AS section ON section.id = enrollment.section_id AND section.academic_term_id = enrollment.academic_term_id
         INNER JOIN subjects AS subject ON subject.id = assignment.subject_id

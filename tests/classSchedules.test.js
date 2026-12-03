@@ -111,6 +111,20 @@ function renderScheduleView(overrides = {}) {
   return ejs.renderFile(path.join(__dirname, '../views/registrar/schedules.ejs'), scheduleViewData(overrides));
 }
 
+function renderStudentScheduleView({ student = { status: 'active' }, enrollments = [], classSchedule = [] } = {}) {
+  return ejs.renderFile(path.join(__dirname, '../views/student/schedule.ejs'), {
+    title: 'My class schedule', currentUser: { role: 'student' },
+    ownRecords: student ? { student, enrollments } : null, classSchedule, formatStudentPlacement
+  });
+}
+
+function renderStudentDashboardView({ student = { status: 'active' }, enrollments = [], classSchedule = [] } = {}) {
+  return ejs.renderFile(path.join(__dirname, '../views/dashboards/student.ejs'), {
+    title: 'My school day', currentUser: { role: 'student' },
+    ownRecords: student ? { student, enrollments } : null, classSchedule, formatStudentPlacement
+  });
+}
+
 function fakeSql() {
   return {
     MAX: 'MAX',
@@ -666,7 +680,7 @@ test('schedule edit remains open with posted values after validation errors and 
   assert.doesNotMatch(emptyHtml, /schedule-section-grid/);
 });
 
-test('student schedule binds the authenticated account and only returns currently enrolled subjects', async () => {
+test('student schedule uses the signed-in student’s active current section assignment', async () => {
   const calls = [];
   const pool = {
     request() {
@@ -687,7 +701,51 @@ test('student schedule binds the authenticated account and only returns currentl
   assert.equal(calls.length, 1);
   assert.equal(calls[0].values.userId, 7);
   assert.match(calls[0].statement, /user_account\.id = @userId/);
+  assert.match(calls[0].statement, /user_account\.role = 'student' AND user_account\.is_active = 1/);
+  assert.match(calls[0].statement, /student\.status = 'active'/);
   assert.match(calls[0].statement, /enrollment\.enrollment_status = 'enrolled'/);
   assert.match(calls[0].statement, /term\.is_current = 1/);
-  assert.match(calls[0].statement, /INNER JOIN student_subjects AS enrolled_subject/);
+  assert.match(calls[0].statement, /assignment\.section_id = enrollment\.section_id AND assignment\.is_active = 1/);
+  assert.doesNotMatch(calls[0].statement, /student_subjects/);
+});
+
+test('student schedule page labels its section timetable and distinguishes enrollment from unpublished times', async () => {
+  const currentEnrollment = {
+    school_year: '2026-2027', term: 'Term 1', is_current: true,
+    enrollment_status: 'enrolled', section_name: 'Demo Section A', grade_level: 'Grade 11'
+  };
+  const timetable = await renderStudentScheduleView({
+    student: { status: 'active' }, enrollments: [currentEnrollment],
+    classSchedule: [{ day_of_week: 1, start_time: '08:00', end_time: '08:50', room: 'Room 101',
+      section_name: 'Demo Section A', grade_level: 'Grade 11', subject_code: 'OCOM', subject_name: 'Oral Communication', teacher_name: 'Demo Teacher' }]
+  });
+  assert.match(timetable, /<h1>My class schedule<\/h1>/);
+  assert.match(timetable, /Grade 11 · Demo Section A · 2026-2027 · Term 1 · Section timetable/);
+  assert.match(timetable, /Oral Communication/);
+
+  const unpublished = await renderStudentScheduleView({ student: { status: 'active' }, enrollments: [currentEnrollment] });
+  assert.match(unpublished, /The timetable for your enrolled section has not been published for this term yet\./);
+  assert.doesNotMatch(unpublished, /No current enrollment/);
+
+  const noCurrentEnrollment = await renderStudentScheduleView({ student: { status: 'active' }, enrollments: [
+    { ...currentEnrollment, is_current: false }, { ...currentEnrollment, enrollment_status: 'pending_payment' }
+  ] });
+  assert.match(noCurrentEnrollment, /No current enrollment/);
+  assert.doesNotMatch(noCurrentEnrollment, /has not been published/);
+});
+
+test('student dashboard distinguishes current section timetable, unpublished times, and no enrollment', async () => {
+  const currentEnrollment = { school_year: '2026-2027', term: 'Term 1', is_current: true,
+    enrollment_status: 'enrolled', section_name: 'Demo Section A', grade_level: 'Grade 11' };
+  const unpublished = await renderStudentDashboardView({
+    student: { first_name: 'Demo', status: 'active' }, enrollments: [currentEnrollment]
+  });
+  assert.match(unpublished, /Today's classes/);
+  assert.match(unpublished, /Section timetable · Grade 11 · Demo Section A/);
+  assert.match(unpublished, /The timetable for your enrolled section has not been published for this term yet\./);
+  assert.match(unpublished, /href="\/student\/schedule">View full schedule/);
+
+  const noEnrollment = await renderStudentDashboardView({ student: { first_name: 'Demo', status: 'active' } });
+  assert.match(noEnrollment, /There is no active enrollment for the current term/);
+  assert.doesNotMatch(noEnrollment, /The timetable for your enrolled section has not been published/);
 });

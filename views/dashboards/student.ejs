@@ -1,8 +1,9 @@
 <%- include('../partials/head', { title }) %>
 <main class="page-shell student-home" id="main-content">
   <% const student = ownRecords?.student || null; %>
-  <% const currentEnrollment = ownRecords?.enrollments?.find((enrollment) => enrollment.is_current && enrollment.enrollment_status === 'enrolled'); %>
-  <% const todaySchedules = classSchedule.filter((schedule) => Number(schedule.day_of_week) === new Date().getDay()); %>
+  <% const currentEnrollment = student?.status === 'active' ? ownRecords?.enrollments?.find((enrollment) => enrollment.is_current && enrollment.enrollment_status === 'enrolled') : null; %>
+  <% const hasCurrentSection = Boolean(currentEnrollment?.section_name); %>
+  <% const todaySchedules = hasCurrentSection ? classSchedule.filter((schedule) => Number(schedule.day_of_week) === new Date().getDay()) : []; %>
   <% const currentPlacement = currentEnrollment ? formatStudentPlacement(currentEnrollment.grade_level, currentEnrollment.section_name) : ''; %>
   <header class="student-welcome">
     <div>
@@ -22,10 +23,14 @@
   <% } else { %>
     <section class="student-section student-schedule" aria-labelledby="today-schedule-title">
       <div class="student-section-heading">
-        <div><h2 id="today-schedule-title">Today's classes</h2><p><%= new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }) %></p></div>
+        <div><h2 id="today-schedule-title">Today's classes</h2><p><%= currentEnrollment ? `${new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })} · Section timetable${currentPlacement ? ` · ${currentPlacement}` : ''}` : 'Your current enrollment and section placement' %></p></div>
         <a class="button button--primary student-schedule__action" href="/student/schedule">View full schedule</a>
       </div>
-      <% if (todaySchedules.length) { %>
+      <% if (!currentEnrollment) { %>
+        <p class="empty-state">There is no active enrollment for the current term. Your section timetable will appear after the registrar enrolls you.</p>
+      <% } else if (!hasCurrentSection) { %>
+        <p class="empty-state">Your current enrollment does not have a section assignment yet.</p>
+      <% } else if (todaySchedules.length) { %>
         <ol class="schedule-agenda">
           <% for (const schedule of todaySchedules) { %>
             <li class="schedule-agenda__row">
@@ -36,7 +41,7 @@
           <% } %>
         </ol>
       <% } else { %>
-        <p class="empty-state"><%= classSchedule.length ? 'No classes are listed for today.' : 'Your schedule is not posted for this term yet.' %></p>
+        <p class="empty-state"><%= classSchedule.length ? 'No section meetings are scheduled for today.' : 'The timetable for your enrolled section has not been published for this term yet.' %></p>
       <% } %>
     </section>
   <% } %>

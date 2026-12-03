@@ -204,7 +204,9 @@ test('student class start and end times stay together in one readable range', as
   const services = {
     studentRecordsService: {
       async getOwnStudentRecord() {
-        return { student: { id: 22, first_name: 'Alex', last_name: 'Kim', student_no: 'SHS-2026-0001' }, enrollments: [], grades: [] };
+        return { student: { id: 22, first_name: 'Alex', last_name: 'Kim', student_no: 'SHS-2026-0001', status: 'active' },
+          enrollments: [{ school_year: '2026-2027', term: 'Term 1', is_current: true, enrollment_status: 'enrolled',
+            grade_level: 'Grade 11', section_name: 'STEM A' }], grades: [] };
       },
       async getStudentDashboardSummary() {
         return { enrollment_count: 0, grade_entry_count: 0, document_count: 0, documents_in_progress_count: 0 };
