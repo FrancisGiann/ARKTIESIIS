@@ -1382,6 +1382,67 @@ test('a pending review stays editable and discardable when current-target valida
   });
 });
 
+test('payment review commit forms confirm only actions that record or apply payments', async () => {
+  const draftId = '41111111-1111-4111-8111-111111111111';
+  let draft = {
+    id: draftId, actionType: 'annual_payment', status: 'pending', revision: 4,
+    dependencyFingerprint: 'a'.repeat(64), entityContext: { studentId: 22 }, input: { amount: '120.00' },
+    preview: { student: { name: 'Synthetic Student', studentNumber: 'SYNTH-22' }, fields: [],
+      cashAmount: '120.00', allocationRows: [{ targetReference: '2026-2027 · Term 1 · Tuition' }],
+      appliedAmount: '120.00', unallocatedCredit: '0.00', annualHandoffRequired: true }
+  };
+  const reviewActions = {
+    ...createReviewRouteProbe(),
+    async freshReview() { return structuredClone(draft); },
+    async getDraft() { return structuredClone(draft); }
+  };
+  await withServer(createApp({ databasePool: makeAuthPool('finance'), environment, financeReviewActionService: reviewActions }), async (baseUrl) => {
+    const cookie = await signIn(baseUrl, 'finance');
+    async function commitForm() {
+      const response = await fetch(`${baseUrl}/finance/review-drafts/${draftId}`, { headers: { cookie } });
+      assert.equal(response.status, 200);
+      const html = await response.text();
+      const form = html.match(/<form method="post" action="\/finance\/review-drafts\/[^\"]+\/commit"[^>]*>/)?.[0];
+      assert.ok(form, 'review page has its normal CSRF-protected commit form');
+      assert.match(html, /name="revision" value="4"/);
+      assert.match(html, new RegExp(`name="dependencyFingerprint" value="${draft.dependencyFingerprint}"`));
+      return { form, html };
+    }
+
+    let { form, html } = await commitForm();
+    assert.match(form, /data-confirm-title="Confirm this payment action\?"/);
+    assert.match(form, /Record this ₱120\.00 payment and apply it to the reviewed balances\?/);
+    assert.match(form, /data-confirm-accept-label="Record and apply payment"/);
+    assert.match(html, /<button[^>]*>Record and apply payment<\/button>/);
+    assert.match(html, /<noscript><p class="form-alert" role="status">Record this ₱120\.00 payment and apply it to the reviewed balances\?<\/p><\/noscript>/);
+
+    draft = { ...draft, preview: { ...draft.preview, allocationRows: [] } };
+    ({ form, html } = await commitForm());
+    assert.match(form, /Record this ₱120\.00 payment\? Any unapplied amount remains as unused credit\./);
+    assert.match(form, /data-confirm-accept-label="Record payment"/);
+    assert.match(html, /<button[^>]*>Record payment<\/button>/);
+
+    draft = { ...draft, actionType: 'annual_credit_allocation', input: {}, preview: { ...draft.preview,
+      allocationRows: [{ targetReference: '2026-2027 · Term 1 · Tuition' }] } };
+    ({ form, html } = await commitForm());
+    assert.match(form, /Apply the existing unused payment credit to the reviewed balances\? This does not record a new payment\./);
+    assert.match(form, /data-confirm-accept-label="Apply existing credit"/);
+    assert.match(html, /<button[^>]*>Apply existing credit<\/button>/);
+
+    draft = { ...draft, actionType: 'legacy_payment_reconciliation' };
+    ({ form, html } = await commitForm());
+    assert.match(form, /Apply the reviewed allocations from this earlier payment\? This does not record a new payment\./);
+    assert.match(form, /data-confirm-accept-label="Apply earlier payment"/);
+    assert.match(html, /<button[^>]*>Apply earlier payment<\/button>/);
+
+    for (const actionType of ['annual_payment_metadata', 'annual_assessment']) {
+      draft = { ...draft, actionType };
+      ({ form } = await commitForm());
+      assert.doesNotMatch(form, /data-confirm/, `${actionType} saves do not receive a payment confirmation prompt`);
+    }
+  });
+});
+
 test('finance routes retire legacy account entry and preserve annual account access for finance staff', async () => {
   const calls = [];
   const masterlistCalls = [];

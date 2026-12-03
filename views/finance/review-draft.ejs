@@ -1,4 +1,31 @@
 <%- include('../partials/head', { title }) %>
+<%
+  const reviewAllocationCount = Array.isArray(draft.preview?.allocationRows) ? draft.preview.allocationRows.length : 0;
+  const paymentAmount = String(draft.preview?.cashAmount || draft.input?.amount || '').trim();
+  const paymentAmountLabel = paymentAmount ? `₱${paymentAmount}` : 'the entered amount';
+  let paymentConfirmMessage = '';
+  let paymentConfirmAcceptLabel = '';
+  let paymentCommitLabel = '';
+  if (!previewUnavailable && draft.actionType === 'annual_payment') {
+    if (reviewAllocationCount) {
+      paymentConfirmMessage = `Record this ${paymentAmountLabel} payment and apply it to the reviewed balances?`;
+      paymentConfirmAcceptLabel = 'Record and apply payment';
+      paymentCommitLabel = paymentConfirmAcceptLabel;
+    } else {
+      paymentConfirmMessage = `Record this ${paymentAmountLabel} payment? Any unapplied amount remains as unused credit.`;
+      paymentConfirmAcceptLabel = 'Record payment';
+      paymentCommitLabel = paymentConfirmAcceptLabel;
+    }
+  } else if (!previewUnavailable && draft.actionType === 'annual_credit_allocation' && reviewAllocationCount) {
+    paymentConfirmMessage = 'Apply the existing unused payment credit to the reviewed balances? This does not record a new payment.';
+    paymentConfirmAcceptLabel = 'Apply existing credit';
+    paymentCommitLabel = paymentConfirmAcceptLabel;
+  } else if (!previewUnavailable && draft.actionType === 'legacy_payment_reconciliation' && reviewAllocationCount) {
+    paymentConfirmMessage = 'Apply the reviewed allocations from this earlier payment? This does not record a new payment.';
+    paymentConfirmAcceptLabel = 'Apply earlier payment';
+    paymentCommitLabel = paymentConfirmAcceptLabel;
+  }
+%>
 <main class="page-shell dashboard-page finance-page finance-review-page" id="main-content">
   <a class="context-back" href="/finance/review-drafts" aria-label="Back to unfinished reviews" title="Back to unfinished reviews">&#8592;</a>
   <header class="dashboard-heading">
@@ -305,7 +332,8 @@
   </details>
 
   <div class="finance-review-actions">
-    <form method="post" action="/finance/review-drafts/<%= encodeURIComponent(draft.id) %>/commit">
+    <% if (paymentConfirmMessage) { %><noscript><p class="form-alert" role="status"><%= paymentConfirmMessage %></p></noscript><% } %>
+    <form method="post" action="/finance/review-drafts/<%= encodeURIComponent(draft.id) %>/commit"<% if (paymentConfirmMessage) { %> data-confirm data-confirm-title="Confirm this payment action?" data-confirm-message="<%= paymentConfirmMessage %>" data-confirm-accept-label="<%= paymentConfirmAcceptLabel %>"<% } %>>
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
       <input type="hidden" name="revision" value="<%= draft.revision %>">
       <input type="hidden" name="dependencyFingerprint" value="<%= draft.dependencyFingerprint %>">
@@ -314,7 +342,7 @@
         <p class="finance-review-attestation">Approving confirms that you reviewed the approved fee schedule, selected options, and exact annual assessment shown above. This Finance approval can activate enrollment when the Registrar's saved academic handoff is current and the exact entry-term tuition DP is settled.</p>
         <label class="field"><span><input type="checkbox" name="zeroDpApproval" value="1"> If this entry-term DP is zero after approved waivers, I explicitly approve the zero-DP case.</span></label>
       <% } %>
-      <button class="button button--primary" type="submit" <%= previewUnavailable || (draft.actionType === 'departure_review' && draft.preview.departureReviewReady !== true) ? 'disabled' : '' %>><%= draft.actionType === 'annual_assessment' ? (draft.preview.annualHandoffRequired ? 'Approve Finance assessment' : 'Post annual assessment') : draft.actionType === 'retake_item_decision' ? 'Save Finance decision' : draft.actionType === 'departure_review' ? 'Confirm departure fee update' : 'Review complete · Save update' %></button>
+      <button class="button button--primary" type="submit" <%= previewUnavailable || (draft.actionType === 'departure_review' && draft.preview.departureReviewReady !== true) ? 'disabled' : '' %>><%= paymentCommitLabel || (draft.actionType === 'annual_assessment' ? (draft.preview.annualHandoffRequired ? 'Approve Finance assessment' : 'Post annual assessment') : draft.actionType === 'retake_item_decision' ? 'Save Finance decision' : draft.actionType === 'departure_review' ? 'Confirm departure fee update' : 'Review complete · Save update') %></button>
     </form>
     <form method="post" action="/finance/review-drafts/<%= encodeURIComponent(draft.id) %>/discard" data-confirm data-confirm-title="Discard unfinished review?" data-confirm-message="This removes the unfinished review and its saved values." data-confirm-accept-label="Discard review">
       <input type="hidden" name="_csrf" value="<%= csrfToken %>">
