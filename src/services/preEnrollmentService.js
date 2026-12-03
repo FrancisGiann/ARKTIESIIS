@@ -814,14 +814,12 @@ function createPreEnrollmentService({ getPool = defaultGetPool, sql = defaultSql
     if (status && !['draft', 'ready_for_registrar', 'enrollment_started'].includes(status)) throw new PreEnrollmentError('Choose a valid pre-enrollment status.');
     const page = normalizePage(filters.page);
     const pool = await getPool();
-    const actor = await requireActor(pool.request(), actorId, READ_ROLES);
-    const frontDeskVisibility = actor.role === 'front_desk'
-      ? `AND NOT EXISTS (SELECT 1 FROM annual_enrollments AS linked
-          WHERE linked.pre_enrollment_id = entry.id AND linked.intake_status = 'enrolled')`
-      : '';
+    await requireActor(pool.request(), actorId, READ_ROLES);
+    const linkedEnrollmentVisibility = `AND NOT EXISTS (SELECT 1 FROM annual_enrollments AS linked
+      WHERE linked.pre_enrollment_id = entry.id AND linked.intake_status = 'enrolled')`;
     const where = `WHERE entry.status <> 'discarded' AND (@search = '' OR CONCAT_WS(' ', entry.first_name, entry.middle_name, entry.last_name, entry.suffix) LIKE @searchPattern ESCAPE '~'
         OR entry.lrn LIKE @searchPattern ESCAPE '~') AND (@schoolYear = '' OR entry.school_year = @schoolYear)
-        AND (@status = '' OR entry.status = @status) ${frontDeskVisibility}`;
+        AND (@status = '' OR entry.status = @status) ${linkedEnrollmentVisibility}`;
     const params = (request) => request.input('search', sql.NVarChar(100), search)
       .input('searchPattern', sql.NVarChar(210), `%${escapeLike(search)}%`)
       .input('schoolYear', sql.NVarChar(20), schoolYear).input('status', sql.VarChar(30), status);

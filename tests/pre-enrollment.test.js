@@ -607,7 +607,7 @@ test('pre-enrollment sex and relationship choices validate new input and preserv
   assert.equal(edited.emergencyContactRelationship, 'Other');
 });
 
-test('front desk list count and rows exclude only linked enrolled intake sources', async () => {
+test('all pre-enrollment lists exclude linked enrolled sources before count and pagination', async () => {
   for (const role of ['front_desk', 'registrar', 'database_admin']) {
     const statements = [];
     const pool = { request() {
@@ -632,11 +632,9 @@ test('front desk list count and rows exclude only linked enrolled intake sources
     assert.equal(queries.length, 2, 'the filtered count and paginated rows share the same list predicate');
     for (const query of queries) {
       assert.match(query, /entry\.first_name/);
-      if (role === 'front_desk') {
-        assert.match(query, /NOT EXISTS \(SELECT 1 FROM annual_enrollments AS linked[\s\S]*linked\.intake_status = 'enrolled'/);
-      } else {
-        assert.doesNotMatch(query, /linked\.intake_status = 'enrolled'/);
-      }
+      assert.match(query, /NOT EXISTS \(SELECT 1 FROM annual_enrollments AS linked[\s\S]*linked\.intake_status = 'enrolled'/);
+      assert.match(query, /entry\.status <> 'discarded'/);
+      assert.match(query, /@status = '' OR entry\.status = @status/);
     }
   }
 });

@@ -685,6 +685,23 @@ test('pre-enrollment migration recovery, role-gated receipts, annual conversion,
       studentNo: 'REVIEWED-RETURNING', approvedProfileFields: ['firstName', 'email', 'address', 'emergencyContactAddress']
     });
     const reviewedConversion = await annualService.createAnnualIntake(users.registrar, approvedInput);
+    const linkedIntake = await queryOne(rawPool,
+      'SELECT id, intake_status FROM annual_enrollments WHERE pre_enrollment_id = ?', [reviewedSource.id]);
+    assert.equal(linkedIntake.intake_status, 'pending');
+    const listFilters = { search: reviewedLrn, status: 'enrollment_started' };
+    for (const role of ['front_desk', 'registrar', 'database_admin']) {
+      const pendingList = await preEnrollments.list(users[role], listFilters);
+      assert.equal(pendingList.pagination.totalRecords, 1, `${role} can still see a pending handoff source`);
+    }
+    await rawPool.execute('UPDATE annual_enrollments SET intake_status = \'enrolled\' WHERE id = ?', [linkedIntake.id]);
+    for (const role of ['front_desk', 'registrar', 'database_admin']) {
+      const enrolledList = await preEnrollments.list(users[role], listFilters);
+      assert.equal(enrolledList.pagination.totalRecords, 0, `${role} list count excludes an enrolled source`);
+    }
+    const enrolledDetail = await preEnrollments.get(users.registrar, reviewedSource.id);
+    assert.equal(Number(enrolledDetail.linkedAnnualEnrollment.id), Number(linkedIntake.id), 'the hidden source detail remains directly available');
+    assert.equal(enrolledDetail.linkedAnnualEnrollment.intake_status, 'enrolled');
+    await rawPool.execute('UPDATE annual_enrollments SET intake_status = \'pending\' WHERE id = ?', [linkedIntake.id]);
     const afterReviewedUser = await queryOne(rawPool,
       'SELECT email, password_hash, auth_session_version FROM users WHERE id = ?', [reviewedUser.insertId]);
     const afterReviewedStudent = await queryOne(rawPool,
