@@ -38,6 +38,16 @@ function createApp({ databasePool = getPool, environment = env, twoFactorService
     limit: 500,
     skip: (req) => req.path.toLowerCase().replace(/\/+$/, '') === '/session/check'
   }));
+  const teacherAssignmentCopyPath = '/registrar/records/teacher-assignments/copy';
+  const teacherAssignmentCopyBodyParser = express.urlencoded({
+    extended: false,
+    parameterLimit: 2500,
+    limit: '300kb'
+  });
+  app.use((req, res, next) => {
+    if (req.method !== 'POST' || req.path !== teacherAssignmentCopyPath) return next();
+    return teacherAssignmentCopyBodyParser(req, res, next);
+  });
   app.use(express.urlencoded({ extended: false, parameterLimit: 1200, limit: '300kb' }));
   app.use(express.json());
   // Short-lived browser caching avoids refetching shared assets on every EJS page navigation.

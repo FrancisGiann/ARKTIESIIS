@@ -124,14 +124,32 @@ test('registrar sees a grouped copy preview and confirms an actor-scoped copy', 
     assert.match(html, /name="teacher_20"/);
     assert.match(html, /value="skip" selected>Skip this assignment/);
     assert.match(html, /Only teacher assignments are included/);
-    const response = await postForm(baseUrl, '/registrar/records/teacher-assignments/copy', cookie, {
+    const copyForm = {
       _csrf: csrfFrom(html), sourceTermId: '1', destinationTermId: '2', previewToken: 'a'.repeat(64),
       targetSection_3: 'existing:4', teacher_20: 'skip'
-    });
+    };
+    for (let index = 1; index <= 300; index += 1) {
+      copyForm[`targetSection_${index}`] = 'skip';
+      copyForm[`createName_${index}`] = `Section ${index}`;
+      copyForm[`createGrade_${index}`] = 'Grade 11';
+      copyForm[`createProgram_${index}`] = 'Academic Track::ASSH';
+      copyForm[`createAdviser_${index}`] = 'Example Adviser';
+      copyForm[`createModality_${index}`] = 'face-to-face';
+      copyForm[`createModularSubtype_${index}`] = '';
+      copyForm[`teacher_${index}`] = 'skip';
+    }
+    copyForm.targetSection_3 = 'existing:4';
+    copyForm.teacher_20 = 'skip';
+    const parameterCount = Object.keys(copyForm).length;
+    assert.equal(parameterCount, 2404, '300 sections × 7 controls, 300 assignments, and 4 hidden controls');
+    const response = await postForm(baseUrl, '/registrar/records/teacher-assignments/copy', cookie, copyForm);
     assert.equal(response.status, 303);
     assert.match(response.headers.get('location'), /notice=copyCompleted/);
     assert.equal(copiedInput.targetSection_3, 'existing:4');
     assert.equal(copiedInput.teacher_20, 'skip');
+    assert.equal(copiedInput.createModularSubtype_300, '');
+    assert.equal(copiedInput.teacher_300, 'skip');
+    assert.equal(Object.keys(copiedInput).length, parameterCount);
   });
 });
 
